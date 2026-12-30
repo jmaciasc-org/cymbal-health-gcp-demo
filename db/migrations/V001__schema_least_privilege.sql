@@ -1,8 +1,8 @@
 -- =============================================================================
 -- Migration V001: Cymbal Health IPS schema and least privilege roles (v1.0 baseline)
--- Target Instance : cymbal-health-pg-main (cymbal_health_db)
+-- Target Instance : <prefix>-pg-main (cymbal_health_db)
 -- Security Rule   : IAM Database Authentication (0% static passwords);
---                   cymbal-health-portal-sa receives SELECT, INSERT, UPDATE
+--                   <prefix>-portal-sa receives SELECT, INSERT, UPDATE
 --                   on clinical_orders (REVOKE DELETE, TRUNCATE).
 -- =============================================================================
 
@@ -92,16 +92,16 @@ REVOKE DELETE, TRUNCATE ON TABLE public.clinical_orders FROM cymbal_portal_rw;
 
 DO $$
 DECLARE
-    portal_iam_role TEXT;
+    portal_iam_role RECORD;
 BEGIN
-    SELECT rolname INTO portal_iam_role
-    FROM pg_roles
-    WHERE rolname LIKE 'cymbal-health-portal-sa@%.iam'
-    LIMIT 1;
-
-    IF portal_iam_role IS NOT NULL THEN
-        EXECUTE format('GRANT cymbal_portal_rw TO %I', portal_iam_role);
-    END IF;
+    FOR portal_iam_role IN
+        SELECT rolname
+        FROM pg_roles
+        WHERE rolname LIKE '%-portal-sa@%.iam'
+        ORDER BY rolname
+    LOOP
+        EXECUTE format('GRANT cymbal_portal_rw TO %I', portal_iam_role.rolname);
+    END LOOP;
 END
 $$;
 

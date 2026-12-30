@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Migration V003: Clinical Agent read-only role (v3)
--- Target Instance : cymbal-health-pg-main (cymbal_health_db)
--- Security Rule   : cymbal-health-agent-sa receives SELECT ONLY on the sanitized
+-- Target Instance : <prefix>-pg-main (cymbal_health_db)
+-- Security Rule   : <prefix>-agent-sa receives SELECT ONLY on the sanitized
 --                   clinical_orders_public_v view. No write verbs and no access to
 --                   the base table or to confidential = 1 (Ley 1581) rows.
 -- =============================================================================
@@ -23,17 +23,17 @@ GRANT SELECT ON public.clinical_orders_public_v TO cymbal_agent_readonly;
 
 DO $$
 DECLARE
-    agent_iam_role TEXT;
+    agent_iam_role RECORD;
 BEGIN
-    SELECT rolname INTO agent_iam_role
-    FROM pg_roles
-    WHERE rolname LIKE 'cymbal-health-agent-sa@%.iam'
-    LIMIT 1;
-
-    IF agent_iam_role IS NOT NULL THEN
-        EXECUTE format('REVOKE ALL ON TABLE public.clinical_orders FROM %I', agent_iam_role);
-        EXECUTE format('GRANT cymbal_agent_readonly TO %I', agent_iam_role);
-    END IF;
+    FOR agent_iam_role IN
+        SELECT rolname
+        FROM pg_roles
+        WHERE rolname LIKE '%-agent-sa@%.iam'
+        ORDER BY rolname
+    LOOP
+        EXECUTE format('REVOKE ALL ON TABLE public.clinical_orders FROM %I', agent_iam_role.rolname);
+        EXECUTE format('GRANT cymbal_agent_readonly TO %I', agent_iam_role.rolname);
+    END LOOP;
 END
 $$;
 

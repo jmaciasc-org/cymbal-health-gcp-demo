@@ -10,6 +10,8 @@
 #   3. Creates <prefix>-cicd-sa and Artifact Registry Docker repo <prefix>-repo.
 #   4. Builds and pushes initial container images remotely via Cloud Build
 #      (web-portal + clinical-agent, plus optional backlog-mcp).
+#      In side_by_side mode, v1 and v3 are exported via git archive and built
+#      in two parallel Cloud Build jobs without cross-contaminating code.
 # ==============================================================================
 
 set -euo pipefail
@@ -39,6 +41,8 @@ Options:
   --region <REGION>             Target GCP region (default: us-central1)
   --prefix <PREFIX>             Resource naming prefix (default: cymbal-health)
   --deploy-mode <MODE>          Initial images to build: v3 | v1 | side_by_side (default: v3)
+                                In side_by_side mode, v1 and v3 are exported from their Git
+                                branches via git archive and built in parallel.
   --include-mcp                 Also build and push <prefix>-backlog-mcp:v1.0
   --skip-build                  Skip Cloud Build initial image build/push
   --state-prefix <PATH>         GCS backend state prefix (default: terraform/state/cymbal-health)
@@ -111,6 +115,11 @@ case "${DEPLOY_MODE}" in
     ;;
 esac
 
+if [[ "${DEPLOY_MODE}" == "v1" && "${INCLUDE_MCP}" == "true" ]]; then
+  echo "[ERROR] --include-mcp is only supported with --deploy-mode v3 or side_by_side." >&2
+  exit 1
+fi
+
 if ! command -v gcloud >/dev/null 2>&1; then
   echo "[ERROR] gcloud CLI is required." >&2
   exit 1
@@ -128,13 +137,144 @@ CICD_SA_NAME="${PREFIX}-cicd-sa"
 CICD_SA_EMAIL="${CICD_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 AR_BASE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}"
 
-TMP_CB_CONFIG=""
+TMP_V1_DIR=""
+TMP_V3_DIR=""
+TMP_CB_V1_CONFIG=""
+TMP_CB_V3_CONFIG=""
+TMP_CB_V1_LOG=""
+TMP_CB_V3_LOG=""
+
 cleanup() {
-  if [[ -n "${TMP_CB_CONFIG}" && -f "${TMP_CB_CONFIG}" ]]; then
-    rm -f "${TMP_CB_CONFIG}"
-  fi
+  local path=""
+  for path in \
+    "${TMP_CB_V1_CONFIG}" \
+    "${TMP_CB_V3_CONFIG}" \
+    "${TMP_CB_V1_LOG}" \
+    "${TMP_CB_V3_LOG}"; do
+    if [[ -n "${path}" && -f "${path}" ]]; then
+      rm -f "${path}"
+    fi
+  done
+  for path in "${TMP_V1_DIR}" "${TMP_V3_DIR}"; do
+    if [[ -n "${path}" && -d "${path}" ]]; then
+      rm -rf "${path}"
+    fi
+  done
 }
 trap cleanup EXIT
+
+is_git_repo() {
+  command -v git >/dev/null 2>&1 \
+    && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1
+}
+
+resolve_branch_ref_local_or_remote() {
+  local branch="$1"
+  if git -C "${REPO_ROOT}" rev-parse --verify --quiet "refs/heads/${branch}" >/dev/null; then
+    printf '%s' "refs/heads/${branch}"
+    return 0
+  fi
+  if git -C "${REPO_ROOT}" rev-parse --verify --quiet "refs/remotes/origin/${branch}" >/dev/null; then
+    printf '%s' "refs/remotes/origin/${branch}"
+    return 0
+  fi
+  return 1
+}
+
+resolve_branch_ref() {
+  local branch="$1"
+  local ref=""
+  if ref="$(resolve_branch_ref_local_or_remote "${branch}")"; then
+    printf '%s' "${ref}"
+    return 0
+  fi
+  if git -C "${REPO_ROOT}" remote get-url origin >/dev/null 2>&1; then
+    echo "  Fetching branch '${branch}' from origin..." >&2
+    git -C "${REPO_ROOT}" fetch origin "${branch}" >&2 || true
+    if ref="$(resolve_branch_ref_local_or_remote "${branch}")"; then
+      printf '%s' "${ref}"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+export_branch_archive() {
+  local ref="$1"
+  local dest_dir="$2"
+  local label="$3"
+  local short_sha=""
+  if ! command -v tar >/dev/null 2>&1; then
+    echo "[ERROR] tar CLI is required to export git archive for ${label}." >&2
+    return 1
+  fi
+  short_sha="$(git -C "${REPO_ROOT}" rev-parse --short "${ref}")"
+  echo "  Exporting ${label} (${ref} @ ${short_sha}) via git archive -> ${dest_dir}"
+  git -C "${REPO_ROOT}" archive --format=tar "${ref}" | tar -xf - -C "${dest_dir}"
+  if [[ ! -f "${dest_dir}/Dockerfile" ]]; then
+    echo "[ERROR] Exported ${label} archive (${ref}) is missing Dockerfile." >&2
+    return 1
+  fi
+}
+
+write_v1_cb_config() {
+  local cfg_path="$1"
+  local v1_img="${AR_BASE}/${PREFIX}-web-portal-v1:v1"
+  {
+    echo "options:"
+    echo "  logging: CLOUD_LOGGING_ONLY"
+    echo "  machineType: \"E2_HIGHCPU_8\""
+    echo "steps:"
+    echo "  - id: \"build-portal-v1\""
+    echo "    name: \"gcr.io/cloud-builders/docker\""
+    echo "    args:"
+    echo "      - \"build\""
+    echo "      - \"--tag=${v1_img}\""
+    echo "      - \".\""
+    echo "images:"
+    echo "  - \"${v1_img}\""
+    echo "timeout: \"900s\""
+  } > "${cfg_path}"
+}
+
+write_v3_cb_config() {
+  local cfg_path="$1"
+  local portal_v3_img="${AR_BASE}/${PREFIX}-web-portal-v3:v3"
+  local agent_v3_img="${AR_BASE}/${PREFIX}-clinical-agent-v3:v3"
+  local mcp_img="${AR_BASE}/${PREFIX}-backlog-mcp:v1.0"
+  {
+    echo "options:"
+    echo "  logging: CLOUD_LOGGING_ONLY"
+    echo "  machineType: \"E2_HIGHCPU_8\""
+    echo "steps:"
+    echo "  - id: \"build-portal-and-agent-v3\""
+    echo "    name: \"gcr.io/cloud-builders/docker\""
+    echo "    args:"
+    echo "      - \"build\""
+    echo "      - \"--tag=${portal_v3_img}\""
+    echo "      - \"--tag=${agent_v3_img}\""
+    echo "      - \".\""
+
+    if [[ "${INCLUDE_MCP}" == "true" ]]; then
+      echo "  - id: \"build-backlog-mcp\""
+      echo "    name: \"gcr.io/cloud-builders/docker\""
+      echo "    waitFor: [\"-\"]"
+      echo "    args:"
+      echo "      - \"build\""
+      echo "      - \"--file=mcp_backlog_server/Dockerfile\""
+      echo "      - \"--tag=${mcp_img}\""
+      echo "      - \".\""
+    fi
+
+    echo "images:"
+    echo "  - \"${portal_v3_img}\""
+    echo "  - \"${agent_v3_img}\""
+    if [[ "${INCLUDE_MCP}" == "true" ]]; then
+      echo "  - \"${mcp_img}\""
+    fi
+    echo "timeout: \"900s\""
+  } > "${cfg_path}"
+}
 
 echo "================================================================================"
 echo "Cymbal Health Bootstrap"
@@ -231,68 +371,176 @@ if [[ "${SKIP_BUILD}" == "true" ]]; then
   echo "[4/4] Skipping initial Cloud Build image build (--skip-build)."
 else
   echo "[4/4] Building and pushing initial container images remotely via Cloud Build..."
-  TMP_CB_CONFIG="$(mktemp /tmp/cymbal-bootstrap-cb.XXXXXX.yaml)"
 
-  declare -a PORTAL_TAGS=()
-  declare -a PUSH_IMAGES=()
+  case "${DEPLOY_MODE}" in
+    side_by_side)
+      if ! is_git_repo; then
+        echo "[ERROR] --deploy-mode side_by_side requires a Git checkout with v1 and v3 branches (or origin remote)." >&2
+        exit 1
+      fi
 
-  if [[ "${DEPLOY_MODE}" == "v3" || "${DEPLOY_MODE}" == "side_by_side" ]]; then
-    PORTAL_TAGS+=(
-      "${AR_BASE}/${PREFIX}-web-portal-v3:v3"
-      "${AR_BASE}/${PREFIX}-clinical-agent-v3:v3"
-    )
-    PUSH_IMAGES+=(
-      "${AR_BASE}/${PREFIX}-web-portal-v3:v3"
-      "${AR_BASE}/${PREFIX}-clinical-agent-v3:v3"
-    )
-  fi
+      V1_REF="$(resolve_branch_ref_local_or_remote "v1" || true)"
+      V3_REF="$(resolve_branch_ref_local_or_remote "v3" || true)"
+      if [[ -z "${V1_REF}" || -z "${V3_REF}" ]]; then
+        if git -C "${REPO_ROOT}" remote get-url origin >/dev/null 2>&1; then
+          echo "  Fetching v1 and v3 branches from origin..."
+          git -C "${REPO_ROOT}" fetch origin v1 v3 || true
+          [[ -z "${V1_REF}" ]] && V1_REF="$(resolve_branch_ref_local_or_remote "v1" || true)"
+          [[ -z "${V3_REF}" ]] && V3_REF="$(resolve_branch_ref_local_or_remote "v3" || true)"
+        fi
+      fi
 
-  if [[ "${DEPLOY_MODE}" == "v1" || "${DEPLOY_MODE}" == "side_by_side" ]]; then
-    PORTAL_TAGS+=("${AR_BASE}/${PREFIX}-web-portal-v1:v1")
-    PUSH_IMAGES+=("${AR_BASE}/${PREFIX}-web-portal-v1:v1")
-  fi
+      if [[ -z "${V1_REF}" ]]; then
+        echo "[ERROR] Could not resolve Git ref for branch 'v1' (checked v1 and origin/v1)." >&2
+        exit 1
+      fi
+      if [[ -z "${V3_REF}" ]]; then
+        echo "[ERROR] Could not resolve Git ref for branch 'v3' (checked v3 and origin/v3)." >&2
+        exit 1
+      fi
 
-  {
-    echo "options:"
-    echo "  logging: CLOUD_LOGGING_ONLY"
-    echo "  machineType: \"E2_HIGHCPU_8\""
-    echo "steps:"
-    echo "  - id: \"build-portal-and-agent\""
-    echo "    name: \"gcr.io/cloud-builders/docker\""
-    echo "    args:"
-    echo "      - \"build\""
-    for tag in "${PORTAL_TAGS[@]}"; do
-      echo "      - \"--tag=${tag}\""
-    done
-    echo "      - \".\""
+      TMP_V1_DIR="$(mktemp -d /tmp/cymbal-bootstrap-v1.XXXXXX)"
+      TMP_V3_DIR="$(mktemp -d /tmp/cymbal-bootstrap-v3.XXXXXX)"
+      export_branch_archive "${V1_REF}" "${TMP_V1_DIR}" "v1"
+      export_branch_archive "${V3_REF}" "${TMP_V3_DIR}" "v3"
 
-    if [[ "${INCLUDE_MCP}" == "true" ]]; then
-      MCP_TAG="${AR_BASE}/${PREFIX}-backlog-mcp:v1.0"
-      PUSH_IMAGES+=("${MCP_TAG}")
-      echo "  - id: \"build-backlog-mcp\""
-      echo "    name: \"gcr.io/cloud-builders/docker\""
-      echo "    waitFor: [\"-\"]"
-      echo "    args:"
-      echo "      - \"build\""
-      echo "      - \"--file=mcp_backlog_server/Dockerfile\""
-      echo "      - \"--tag=${MCP_TAG}\""
-      echo "      - \".\""
-    fi
+      if [[ "${INCLUDE_MCP}" == "true" && ! -f "${TMP_V3_DIR}/mcp_backlog_server/Dockerfile" ]]; then
+        echo "[ERROR] --include-mcp requested, but mcp_backlog_server/Dockerfile is missing from ${V3_REF}." >&2
+        exit 1
+      fi
 
-    echo "images:"
-    for img in "${PUSH_IMAGES[@]}"; do
-      echo "  - \"${img}\""
-    done
-    echo "timeout: \"900s\""
-  } > "${TMP_CB_CONFIG}"
+      TMP_CB_V1_CONFIG="$(mktemp /tmp/cymbal-bootstrap-cb-v1.XXXXXX.yaml)"
+      TMP_CB_V3_CONFIG="$(mktemp /tmp/cymbal-bootstrap-cb-v3.XXXXXX.yaml)"
+      TMP_CB_V1_LOG="$(mktemp /tmp/cymbal-bootstrap-cb-v1.XXXXXX.log)"
+      TMP_CB_V3_LOG="$(mktemp /tmp/cymbal-bootstrap-cb-v3.XXXXXX.log)"
 
-  gcloud builds submit "${REPO_ROOT}" \
-    --project="${PROJECT_ID}" \
-    --region="${REGION}" \
-    --config="${TMP_CB_CONFIG}" \
-    --service-account="projects/${PROJECT_ID}/serviceAccounts/${CICD_SA_EMAIL}" \
-    --gcs-source-staging-dir="gs://${STATE_BUCKET}/cloudbuild-source" \
-    --quiet
+      write_v1_cb_config "${TMP_CB_V1_CONFIG}"
+      write_v3_cb_config "${TMP_CB_V3_CONFIG}"
+
+      echo "  Submitting two parallel Cloud Build jobs:"
+      echo "    Job A (v1) : ${AR_BASE}/${PREFIX}-web-portal-v1:v1"
+      if [[ "${INCLUDE_MCP}" == "true" ]]; then
+        echo "    Job B (v3) : ${AR_BASE}/${PREFIX}-web-portal-v3:v3, ${AR_BASE}/${PREFIX}-clinical-agent-v3:v3, ${AR_BASE}/${PREFIX}-backlog-mcp:v1.0"
+      else
+        echo "    Job B (v3) : ${AR_BASE}/${PREFIX}-web-portal-v3:v3, ${AR_BASE}/${PREFIX}-clinical-agent-v3:v3"
+      fi
+
+      gcloud builds submit "${TMP_V1_DIR}" \
+        --project="${PROJECT_ID}" \
+        --region="${REGION}" \
+        --config="${TMP_CB_V1_CONFIG}" \
+        --service-account="projects/${PROJECT_ID}/serviceAccounts/${CICD_SA_EMAIL}" \
+        --gcs-source-staging-dir="gs://${STATE_BUCKET}/cloudbuild-source/v1" \
+        --quiet >"${TMP_CB_V1_LOG}" 2>&1 &
+      PID_V1=$!
+
+      gcloud builds submit "${TMP_V3_DIR}" \
+        --project="${PROJECT_ID}" \
+        --region="${REGION}" \
+        --config="${TMP_CB_V3_CONFIG}" \
+        --service-account="projects/${PROJECT_ID}/serviceAccounts/${CICD_SA_EMAIL}" \
+        --gcs-source-staging-dir="gs://${STATE_BUCKET}/cloudbuild-source/v3" \
+        --quiet >"${TMP_CB_V3_LOG}" 2>&1 &
+      PID_V3=$!
+
+      RC_V1=0
+      RC_V3=0
+      wait "${PID_V1}" || RC_V1=$?
+      wait "${PID_V3}" || RC_V3=$?
+
+      if [[ "${RC_V1}" -eq 0 ]]; then
+        echo "  [PASS] Cloud Build Job A (v1) succeeded."
+        tail -n 5 "${TMP_CB_V1_LOG}" | sed 's/^/    [v1] /'
+      else
+        echo "  [FAIL] Cloud Build Job A (v1) failed (exit code ${RC_V1}):" >&2
+        sed 's/^/    [v1] /' "${TMP_CB_V1_LOG}" >&2
+      fi
+
+      if [[ "${RC_V3}" -eq 0 ]]; then
+        echo "  [PASS] Cloud Build Job B (v3) succeeded."
+        tail -n 5 "${TMP_CB_V3_LOG}" | sed 's/^/    [v3] /'
+      else
+        echo "  [FAIL] Cloud Build Job B (v3) failed (exit code ${RC_V3}):" >&2
+        sed 's/^/    [v3] /' "${TMP_CB_V3_LOG}" >&2
+      fi
+
+      if [[ "${RC_V1}" -ne 0 || "${RC_V3}" -ne 0 ]]; then
+        echo "[ERROR] Parallel side_by_side Cloud Build failed (v1_rc=${RC_V1}, v3_rc=${RC_V3})." >&2
+        exit 1
+      fi
+      ;;
+
+    v1)
+      BUILD_SRC_DIR="${REPO_ROOT}"
+      if is_git_repo; then
+        CURRENT_BRANCH="$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "UNKNOWN")"
+        if [[ "${CURRENT_BRANCH}" != "v1" ]]; then
+          echo "  [INFO] Current Git branch is '${CURRENT_BRANCH}', not 'v1'; exporting branch 'v1' via git archive instead of building the working tree."
+          V1_REF="$(resolve_branch_ref "v1" || true)"
+          if [[ -z "${V1_REF}" ]]; then
+            echo "[ERROR] Could not resolve Git ref for branch 'v1' (checked v1 and origin/v1)." >&2
+            exit 1
+          fi
+          TMP_V1_DIR="$(mktemp -d /tmp/cymbal-bootstrap-v1.XXXXXX)"
+          export_branch_archive "${V1_REF}" "${TMP_V1_DIR}" "v1"
+          BUILD_SRC_DIR="${TMP_V1_DIR}"
+        else
+          echo "  Building v1 image from current working tree (branch 'v1')."
+        fi
+      else
+        echo "  [WARN] ${REPO_ROOT} is not a Git repository; building v1 image from working directory."
+      fi
+
+      TMP_CB_V1_CONFIG="$(mktemp /tmp/cymbal-bootstrap-cb-v1.XXXXXX.yaml)"
+      write_v1_cb_config "${TMP_CB_V1_CONFIG}"
+
+      gcloud builds submit "${BUILD_SRC_DIR}" \
+        --project="${PROJECT_ID}" \
+        --region="${REGION}" \
+        --config="${TMP_CB_V1_CONFIG}" \
+        --service-account="projects/${PROJECT_ID}/serviceAccounts/${CICD_SA_EMAIL}" \
+        --gcs-source-staging-dir="gs://${STATE_BUCKET}/cloudbuild-source/v1" \
+        --quiet
+      ;;
+
+    v3)
+      BUILD_SRC_DIR="${REPO_ROOT}"
+      if is_git_repo; then
+        CURRENT_BRANCH="$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "UNKNOWN")"
+        if [[ "${CURRENT_BRANCH}" != "v3" ]]; then
+          echo "  [INFO] Current Git branch is '${CURRENT_BRANCH}', not 'v3'; exporting branch 'v3' via git archive instead of building the working tree."
+          V3_REF="$(resolve_branch_ref "v3" || true)"
+          if [[ -z "${V3_REF}" ]]; then
+            echo "[ERROR] Could not resolve Git ref for branch 'v3' (checked v3 and origin/v3)." >&2
+            exit 1
+          fi
+          TMP_V3_DIR="$(mktemp -d /tmp/cymbal-bootstrap-v3.XXXXXX)"
+          export_branch_archive "${V3_REF}" "${TMP_V3_DIR}" "v3"
+          BUILD_SRC_DIR="${TMP_V3_DIR}"
+        else
+          echo "  Building v3 images from current working tree (branch 'v3')."
+        fi
+      else
+        echo "  [WARN] ${REPO_ROOT} is not a Git repository; building v3 images from working directory."
+      fi
+
+      if [[ "${INCLUDE_MCP}" == "true" && ! -f "${BUILD_SRC_DIR}/mcp_backlog_server/Dockerfile" ]]; then
+        echo "[ERROR] --include-mcp requested, but mcp_backlog_server/Dockerfile is missing from ${BUILD_SRC_DIR}." >&2
+        exit 1
+      fi
+
+      TMP_CB_V3_CONFIG="$(mktemp /tmp/cymbal-bootstrap-cb-v3.XXXXXX.yaml)"
+      write_v3_cb_config "${TMP_CB_V3_CONFIG}"
+
+      gcloud builds submit "${BUILD_SRC_DIR}" \
+        --project="${PROJECT_ID}" \
+        --region="${REGION}" \
+        --config="${TMP_CB_V3_CONFIG}" \
+        --service-account="projects/${PROJECT_ID}/serviceAccounts/${CICD_SA_EMAIL}" \
+        --gcs-source-staging-dir="gs://${STATE_BUCKET}/cloudbuild-source/v3" \
+        --quiet
+      ;;
+  esac
 fi
 
 echo "================================================================================"
