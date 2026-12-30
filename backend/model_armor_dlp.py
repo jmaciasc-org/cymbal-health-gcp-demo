@@ -358,16 +358,17 @@ def inspect_and_sanitize_prompt(
     """Ring 1a + Ring 2 + Ring 5: `<30ms` Model Armor + Cloud DLP inspection & UDM logging."""
     start = time.perf_counter()
     project_id = os.getenv("GCP_PROJECT_ID", "cymbal-health-prod")
+    region = os.getenv("GCP_REGION", "us-central1")
     resolved_trace = trace_id or uuid.uuid4().hex
     raw_prompt = (prompt or "").strip()
 
     model_armor_template = (
         os.getenv("MODEL_ARMOR_TEMPLATE_ID")
-        or f"projects/{project_id}/locations/us-central1/templates/cymbal-health-model-armor"
+        or f"projects/{project_id}/locations/{region}/templates/cymbal-health-model-armor"
     )
     dlp_deidentify_template = (
         os.getenv("DLP_DEIDENTIFY_TEMPLATE_ID")
-        or f"projects/{project_id}/locations/us-central1/deidentifyTemplates/cymbal-health-dlp-deidentify"
+        or f"projects/{project_id}/locations/{region}/deidentifyTemplates/cymbal-health-dlp-deidentify"
     )
 
     matched_rule: str | None = None

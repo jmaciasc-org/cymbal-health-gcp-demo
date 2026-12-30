@@ -69,10 +69,11 @@ def _use_cloud_sql() -> bool:
 
 def _instance_connection_name() -> str:
     project_id = os.getenv("GCP_PROJECT_ID", "cymbal-health-prod")
+    region = os.getenv("GCP_REGION", "us-central1")
     return (
         os.getenv("DB_INSTANCE_CONNECTION_NAME")
         or os.getenv("CLOUD_SQL_CONNECTION_NAME")
-        or f"{project_id}:us-central1:cymbal-health-pg-main"
+        or f"{project_id}:{region}:cymbal-health-pg-main"
     )
 
 

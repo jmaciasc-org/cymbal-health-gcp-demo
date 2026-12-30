@@ -2,9 +2,11 @@
 # and Real-Time Cloud Audit Logs -> Pub/Sub Streaming Pipeline for CDR.
 
 resource "google_model_armor_template" "clinical_guardrail" {
+  count = local.deploy_v3 ? 1 : 0
+
   project     = var.project_id
   location    = var.region
-  template_id = "cymbal-health-model-armor"
+  template_id = "${var.resource_prefix}-model-armor"
   labels      = var.common_labels
 
   filter_config {
@@ -52,8 +54,10 @@ resource "google_model_armor_template" "clinical_guardrail" {
 }
 
 resource "google_data_loss_prevention_inspect_template" "colombia_pii_inspect" {
+  count = local.deploy_v3 ? 1 : 0
+
   parent       = "projects/${var.project_id}/locations/${var.region}"
-  template_id  = "cymbal-health-dlp-inspect"
+  template_id  = "${var.resource_prefix}-dlp-inspect"
   display_name = "Cymbal Health Ley 1581 Colombian Cedula & Clinical PII Inspector"
   description  = "Detects Colombian Cedula de Ciudadania (CC), credit cards, emails, and phone numbers"
 
@@ -88,8 +92,10 @@ resource "google_data_loss_prevention_inspect_template" "colombia_pii_inspect" {
 }
 
 resource "google_data_loss_prevention_deidentify_template" "colombia_pii_mask" {
+  count = local.deploy_v3 ? 1 : 0
+
   parent       = "projects/${var.project_id}/locations/${var.region}"
-  template_id  = "cymbal-health-dlp-deidentify"
+  template_id  = "${var.resource_prefix}-dlp-deidentify"
   display_name = "Cymbal Health Ley 1581 PII Redaction Template"
   description  = "Replaces Colombian Cedula and payment card identifiers before LLM invocation"
 
@@ -174,7 +180,7 @@ resource "google_project_iam_audit_config" "cymbal_data_access" {
 }
 
 resource "google_pubsub_topic" "wiz_audit_topic" {
-  name                       = "cymbal-health-wiz-audit-topic"
+  name                       = "${var.resource_prefix}-wiz-audit-topic"
   project                    = var.project_id
   message_retention_duration = "86400s"
   labels                     = var.common_labels
@@ -183,7 +189,7 @@ resource "google_pubsub_topic" "wiz_audit_topic" {
 }
 
 resource "google_pubsub_subscription" "wiz_audit_sub" {
-  name                 = "cymbal-health-wiz-audit-sub"
+  name                 = "${var.resource_prefix}-wiz-audit-sub"
   project              = var.project_id
   topic                = google_pubsub_topic.wiz_audit_topic.id
   ack_deadline_seconds = 60
@@ -195,7 +201,7 @@ resource "google_pubsub_subscription" "wiz_audit_sub" {
 }
 
 resource "google_logging_project_sink" "wiz_audit_sink" {
-  name                   = "cymbal-health-wiz-audit-sink"
+  name                   = "${var.resource_prefix}-wiz-audit-sink"
   project                = var.project_id
   destination            = "pubsub.googleapis.com/projects/${var.project_id}/topics/${google_pubsub_topic.wiz_audit_topic.name}"
   unique_writer_identity = true

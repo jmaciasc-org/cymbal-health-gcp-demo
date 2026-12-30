@@ -2,7 +2,7 @@
 # Private Cloud Storage Bucket for Diagnostic Medical Order PDFs, and Secret Manager Containers.
 
 resource "google_sql_database_instance" "pg_main" {
-  name                = "cymbal-health-pg-main"
+  name                = "${var.resource_prefix}-pg-main"
   project             = var.project_id
   region              = var.region
   database_version    = "POSTGRES_15"
@@ -70,20 +70,22 @@ resource "google_sql_user" "portal_iam_user" {
 }
 
 resource "google_sql_user" "agent_iam_user" {
-  name     = trimsuffix(google_service_account.agent_sa.email, ".gserviceaccount.com")
+  count = local.deploy_v3 ? 1 : 0
+
+  name     = trimsuffix(google_service_account.agent_sa[0].email, ".gserviceaccount.com")
   project  = var.project_id
   instance = google_sql_database_instance.pg_main.name
   type     = "CLOUD_IAM_SERVICE_ACCOUNT"
 }
 
 resource "google_storage_bucket" "soportes" {
-  name                        = "cymbal-health-soportes-${var.project_number}"
+  name                        = "${var.resource_prefix}-soportes-${local.project_number}"
   project                     = var.project_id
   location                    = var.region
   storage_class               = "STANDARD"
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
-  force_destroy               = false
+  force_destroy               = var.allow_demo_destroy
   labels                      = var.common_labels
 
   versioning {
@@ -98,7 +100,9 @@ resource "google_storage_bucket" "soportes" {
 }
 
 resource "google_secret_manager_secret" "github_pat" {
-  secret_id = "cymbal-health-github-pat"
+  count = local.deploy_mcp ? 1 : 0
+
+  secret_id = "${var.resource_prefix}-github-pat"
   project   = var.project_id
   labels    = var.common_labels
 
@@ -114,7 +118,7 @@ resource "google_secret_manager_secret" "github_pat" {
 }
 
 resource "google_secret_manager_secret" "wiz_client_id" {
-  secret_id = "cymbal-health-wiz-client-id"
+  secret_id = "${var.resource_prefix}-wiz-client-id"
   project   = var.project_id
   labels    = var.common_labels
 
@@ -130,7 +134,7 @@ resource "google_secret_manager_secret" "wiz_client_id" {
 }
 
 resource "google_secret_manager_secret" "wiz_client_secret" {
-  secret_id = "cymbal-health-wiz-client-secret"
+  secret_id = "${var.resource_prefix}-wiz-client-secret"
   project   = var.project_id
   labels    = var.common_labels
 

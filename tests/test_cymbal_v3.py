@@ -74,6 +74,10 @@ def _clean_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("CLINICAL_AGENT_URL", raising=False)
     monkeypatch.delenv("ENABLE_LIVE_TIER2_OIDC", raising=False)
+    monkeypatch.delenv("REQUIRE_IAP_JWT", raising=False)
+    monkeypatch.delenv("IAP_EXPECTED_AUDIENCE", raising=False)
+    monkeypatch.delenv("EXPOSE_INFRA_METADATA", raising=False)
+    monkeypatch.delenv("GCP_REGION", raising=False)
     reset_database()
     clear_security_telemetry()
 

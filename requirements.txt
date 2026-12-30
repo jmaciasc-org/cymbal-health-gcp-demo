@@ -6,6 +6,7 @@ pydantic==2.14.3
 httpx==0.28.1
 urllib3==2.8.0
 cryptography==50.0.2
+PyJWT==2.15.1
 google-auth==2.62.2
 requests==2.34.2
 SQLAlchemy==2.0.57

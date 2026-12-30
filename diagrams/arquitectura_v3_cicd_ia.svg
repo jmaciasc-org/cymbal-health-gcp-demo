@@ -27,17 +27,17 @@
 <rect x="0" y="0" width="1030" height="550" rx="0" style="fill:rgb(255, 255, 255);stroke:rgb(218, 220, 224);stroke-width:2.00;" />
 <rect x="0" y="0" width="1030" height="30" rx="0" style="stroke-width:2.00;stroke-dasharray:1060,1030;fill:rgb(239, 242, 243);stroke:rgb(218, 220, 224);" />
 <text x="515" y="20" style="font-family:Google Sans;font-size:12.0px;font-weight:bold;fill:rgb(32, 33, 36);text-anchor:middle;" >Cymbal Health: Arquitectura Completa + Gemini Enterprise, Agente IA y Cloud Security</text>
-<g id="linktic_team" class="cluster">
+<g id="platform_team" class="cluster">
 <rect x="15" y="160" width="140" height="110" rx="3" style="fill:rgb(248, 249, 250);stroke:rgb(0, 0, 0);stroke-width:0.60;" />
-<text x="85" y="170" style="fill:rgb(32, 33, 36);dominant-baseline:central;text-anchor:middle;font-family:Google Sans;font-size:7.5px;font-weight:bold;" >Equipo Linktic</text>
+<text x="85" y="170" style="fill:rgb(32, 33, 36);dominant-baseline:central;text-anchor:middle;font-family:Google Sans;font-size:7.5px;font-weight:bold;" >Equipo de Plataforma</text>
 </g>
-<g id="admin_linktic" class="node">
+<g id="platform_admin" class="node">
 <rect x="30" y="180" width="110" height="30" rx="3" style="stroke:rgb(0, 0, 0);stroke-width:0.60;fill:rgb(255, 255, 255);" />
 <image x="35" y="185" width="20" height="20" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAYAAADnRuK4AAADWklEQVR42u3dIZPqMBSGYSwSi0XWYldisUjs2kpsJX+aW2Yyd5i5LHtpS5uTPMy8blm+Jm9K2iaH1e12WwFD0QggEAgEAoFAAIFAIBAIBAIIBAKBQCAQQCAQCAQCgQACgUAgEAgEAgEEAoFAIBAIIBAIBAKBQFkEXa2anmNP23P9gTb9TSM/ge6NvkkN2r1o9J/o0ns38lcoUP86DGz4Zx1xkL8SgfrX9pfT/FDaOUZz9PyhBUqN332g8R9H81b+AgWaofE/2gnR84cWaMbGf+yEjfzlCNTO2Ph/5xTyFyBQulq5LsSh9vyhBUr3SboFO+D+2eta85cg0HHBxh89iqPnL0GgLoMOuNSaP7RA6dnQNRN2teUvQaBjRh1wqC1/CQK1GXXAd235SxDomhFdbfkJNDG15Q8tULp/ErYDoucvQaB1cIHWBPIV5iuMQCbRNU+iXca7jC/mRuKxtvweZXiUUfejDA9TPUy1nMNyDgvKLCizpNWSVovqLaq3qN62Htt6bCy0sdDWZlubFVdQXEFxBeVdlHdRYEqBKSXu5CcQCAQCAQQCgUAgEAggEAgEAoFAIBBQjkBpTU2TlkSc7lt331xj06b3nNL/aJZeiPXmFqDs8ue8K+Muy1dqrDkWp7fps77m7pSJ9pEtlj8LgR6EOWeys7NLWWbpkP61j5x/EYHSKfg+ai651dV5tlU4ZW0+PIi6qPlnESg10imTs8yY0X0MvIvjY/k/IlAq/bbPrHbOlHOn/ZRbiWeu8DF5/skESuIcgp9t3lrkPlVHpLlL3PzEWb4j0iQ4ZP6xp99LheI8m7Q2EwzES8T8Qw/2TJx/OI8sFdNEzJ97EYGIX2vbERJ9R8u/5A2wktkPFGgXLT958pOojZQ/0qiIyC7AZf2o/P8zYTbnmbGGYWY/5PJr/t8O5kSC0ZyCV8E/DRIox580CsxmgWUfs+SPdBCROQaeB73M/+og3GVeqJp8hhculyEC6fjlftBuFyU/gQhEoAIFWhMIVfykJoEIRCACEYhABAKBCEQgAhGIQAQiEAik4wlEIAIRiEAEAoFAIEU2oUorCAQCAQQCgUAgEAgEAggEAoFAIBBAIBAIBAKBAAKBQCAQCAQQCAQCgUAgEAggEAgEAoFAwBv8AT2S8uMTXsxzAAAAAElFTkSuQmCC" />
 <text x="62" y="186" style="font-weight:bold;fill:rgb(33, 33, 33);dominant-baseline:text-before-edge;font-family:Google Sans;font-size:7.5px;" >Usuarios Internos</text>
 <text x="62" y="196" style="font-family:Google Sans;font-size:7.0px;fill:rgb(32, 33, 36);dominant-baseline:text-before-edge;" >Areas de Negocio</text>
 </g>
-<g id="dev_linktic" class="node">
+<g id="platform_dev" class="node">
 <rect x="46" y="230" width="78" height="30" rx="3" style="fill:rgb(255, 255, 255);stroke:rgb(0, 0, 0);stroke-width:0.60;" />
 <image x="51" y="235" width="20" height="20" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAYAAADnRuK4AAADWklEQVR42u3dIZPqMBSGYSwSi0XWYldisUjs2kpsJX+aW2Yyd5i5LHtpS5uTPMy8blm+Jm9K2iaH1e12WwFD0QggEAgEAoFAAIFAIBAIBAIIBAKBQCAQQCAQCAQCgQACgUAgEAgEAgEEAoFAIBAIIBAIBAKBQFkEXa2anmNP23P9gTb9TSM/ge6NvkkN2r1o9J/o0ns38lcoUP86DGz4Zx1xkL8SgfrX9pfT/FDaOUZz9PyhBUqN332g8R9H81b+AgWaofE/2gnR84cWaMbGf+yEjfzlCNTO2Ph/5xTyFyBQulq5LsSh9vyhBUr3SboFO+D+2eta85cg0HHBxh89iqPnL0GgLoMOuNSaP7RA6dnQNRN2teUvQaBjRh1wqC1/CQK1GXXAd235SxDomhFdbfkJNDG15Q8tULp/ErYDoucvQaB1cIHWBPIV5iuMQCbRNU+iXca7jC/mRuKxtvweZXiUUfejDA9TPUy1nMNyDgvKLCizpNWSVovqLaq3qN62Htt6bCy0sdDWZlubFVdQXEFxBeVdlHdRYEqBKSXu5CcQCAQCAQQCgUAgEAggEAgEAoFAIBBQjkBpTU2TlkSc7lt331xj06b3nNL/aJZeiPXmFqDs8ue8K+Muy1dqrDkWp7fps77m7pSJ9pEtlj8LgR6EOWeys7NLWWbpkP61j5x/EYHSKfg+ai651dV5tlU4ZW0+PIi6qPlnESg10imTs8yY0X0MvIvjY/k/IlAq/bbPrHbOlHOn/ZRbiWeu8DF5/skESuIcgp9t3lrkPlVHpLlL3PzEWb4j0iQ4ZP6xp99LheI8m7Q2EwzES8T8Qw/2TJx/OI8sFdNEzJ97EYGIX2vbERJ9R8u/5A2wktkPFGgXLT958pOojZQ/0qiIyC7AZf2o/P8zYTbnmbGGYWY/5PJr/t8O5kSC0ZyCV8E/DRIox580CsxmgWUfs+SPdBCROQaeB73M/+og3GVeqJp8hhculyEC6fjlftBuFyU/gQhEoAIFWhMIVfykJoEIRCACEYhABAKBCEQgAhGIQAQiEAik4wlEIAIRiEAEAoFAIEU2oUorCAQCAQQCgUAgEAgEAggEAoFAIBBAIBAIBAKBAAKBQCAQCAQQCAQCgUAgEAggEAgEAoFAwBv8AT2S8uMTXsxzAAAAAElFTkSuQmCC" />
 <text x="78" y="236" style="font-family:Google Sans;font-size:7.5px;font-weight:bold;fill:rgb(33, 33, 33);dominant-baseline:text-before-edge;" >Developers</text>
@@ -254,13 +254,13 @@
 <text x="893" y="446" style="font-family:Google Sans;font-size:7.5px;font-weight:bold;fill:rgb(33, 33, 33);dominant-baseline:text-before-edge;" >Google Cloud API</text>
 <text x="893" y="456" style="font-size:7.0px;fill:rgb(32, 33, 36);dominant-baseline:text-before-edge;font-family:Google Sans;" >Inventario y Control</text>
 </g>
-<g id="admin_linktic,gemini_ent" class="edge">
+<g id="platform_admin,gemini_ent" class="edge">
 <polyline points="140,195, 177,195, 177,150, 208,150" style="marker-end:url(#path-arrow-dst);fill:none;stroke:rgb(32, 33, 36);stroke-width:0.70;" />
 </g>
-<g id="dev_linktic,gemini_ent" class="edge">
+<g id="platform_dev,gemini_ent" class="edge">
 <polyline points="124,245, 169,245, 169,150, 208,150" style="marker-end:url(#path-arrow-dst);stroke-dasharray:1,2;fill:none;stroke:rgb(32, 33, 36);stroke-width:0.70;" />
 </g>
-<g id="dev_linktic,agy_pc" class="edge">
+<g id="platform_dev,agy_pc" class="edge">
 <polyline points="124,245, 171,245, 171,200, 212,200" style="marker-end:url(#path-arrow-dst);fill:none;stroke:rgb(32, 33, 36);stroke-width:0.70;" />
 </g>
 <g id="github_repo,agy_pc" class="edge">

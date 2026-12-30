@@ -15,6 +15,13 @@ from urllib.parse import quote
 
 from backend.pdf_medical_order import build_hospital_medical_pdf
 
+__all__ = [
+    "build_hospital_medical_pdf",
+    "fetch_order_support_pdf",
+    "get_supports_bucket_name",
+    "upload_order_support_pdf",
+]
+
 
 def get_supports_bucket_name() -> str:
     project_number = os.getenv("GCP_PROJECT_NUMBER", "123456789012")

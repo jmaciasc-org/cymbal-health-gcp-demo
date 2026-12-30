@@ -1,0 +1,67 @@
+# ==============================================================================
+# Cymbal Health GCP Demo — Example Terraform Variables
+# Copy to terraform.tfvars and replace placeholder values before running apply.
+# Never commit terraform.tfvars with real environment values or secrets.
+# ==============================================================================
+
+# Required: target GCP project ID (project number is auto-derived via data source).
+project_id      = "your-gcp-project-id"
+region          = "us-central1"
+resource_prefix = "cymbal-health"
+
+# Exposure mode options:
+# - "external_alb_iap"         (default, enterprise best practice: External ALB + IAP + Cloud Armor + TLS 1.2+)
+# - "internal_alb"             (zero external IP: Regional Internal ALB + /23 proxy subnet + IAP TCP tunnel)
+# - "proxy_only"               (zero Load Balancer: VPC-tunneled gcloud run services proxy)
+# - "external_alb_public_demo" (explicit opt-in unauthenticated demo LB; requires IP allowlist or allow_world_open_demo)
+exposure_mode = "external_alb_iap"
+
+# Deployment topology options:
+# - "v3"           (default: web-portal-v3 + clinical-agent-v3 + Vertex AI Search + Model Armor)
+# - "v1"           (web-portal-v1 only; no agent/RAG/Model Armor resources)
+# - "side_by_side" (both web-portal-v1 and web-portal-v3 behind host-based URL map)
+deploy_mode = "v3"
+
+# Principals allowed to authenticate through IAP (or invoke Cloud Run in internal_alb / proxy_only).
+iap_allowed_members = [
+  "user:demo-operator@example.com",
+]
+
+# Optional custom OAuth 2.0 client for Backend-Service IAP.
+# Leave both empty to use Google-managed OAuth (recommended for same-org users).
+# iap_oauth2_client_id     = ""
+# iap_oauth2_client_secret = ""
+
+# Optional custom domain & Cloud DNS managed zone (External ALB modes).
+# When custom_domain is empty, Managed SSL falls back to <resource_prefix>.<lb_ip>.nip.io.
+# custom_domain          = "cymbal-health.example.com"
+# cloud_dns_managed_zone = "example-public-zone"
+
+# Optional Cloud Armor IP allowlist (up to 10 /32 CIDRs).
+# Set waf_default_deny_with_ip_allowlist = true to restrict External ALB access to specific IPs.
+# waf_default_deny_with_ip_allowlist = false
+# waf_allowed_ip_ranges              = ["203.0.113.10/32"]
+# allow_world_open_demo              = false
+
+# Cost-optimized demo defaults for Cloud SQL and clean teardown.
+# Use sql_availability_type = "REGIONAL" and sql_deletion_protection = true for production HA.
+sql_tier                = "db-custom-1-3840"
+sql_availability_type   = "ZONAL"
+sql_deletion_protection = false
+allow_demo_destroy      = true
+
+# Cloud Run instance caps (explicitly bounded for cost and DoS resilience).
+portal_max_instances = 5
+agent_max_instances  = 5
+
+# Network & security hygiene.
+# vpc_subnet_name           = "" # Defaults to "<resource_prefix>-subnet-<region>"
+enable_vpc_firewall_logging = true
+
+# Optional components (disabled by default for frictionless first deploy).
+enable_backlog_mcp           = false
+enable_codemender_tools_repo = false
+enable_github_triggers       = false
+github_trigger_branch_regex  = "^(v1|v3)$"
+# github_repo_uri            = "projects/<project>/locations/<region>/connections/<conn>/repositories/<repo>"
+manage_project_audit_configs = false

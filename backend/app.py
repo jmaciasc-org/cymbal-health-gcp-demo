@@ -1,4 +1,4 @@
-"""FastAPI Web Portal & Clinical Agent Backend for Cymbal Health (v2.0 Secure Release)."""
+"""FastAPI Web Portal & Clinical Agent Backend for Cymbal Health (v3 Secure Release)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -26,6 +26,17 @@ from backend.db import (
     get_public_order,
     list_public_orders,
     search_orders,
+)
+from backend.iap_auth import (
+    IAP_EXEMPT_PATHS,
+    IAP_JWT_HEADER,
+    IAPAuthenticationError,
+    REDACTED_VALUE,
+    get_expected_iap_audiences,
+    is_iap_jwt_required,
+    log_iap_rejection,
+    should_expose_infra_metadata,
+    verify_iap_jwt,
 )
 from backend.model_armor_dlp import get_recent_security_telemetry
 from backend.seed_data import DEFAULT_PREFILLED_ORDER
@@ -85,6 +96,46 @@ app = FastAPI(
 
 
 @app.middleware("http")
+async def iap_auth_middleware(request: Request, call_next: Any) -> Response:
+    request.state.authenticated_user = None
+    request.state.iap_authenticated = False
+    request.state.iap_claims = None
+
+    path = request.url.path
+    if path in IAP_EXEMPT_PATHS:
+        return await call_next(request)
+
+    if is_iap_jwt_required():
+        iap_jwt = request.headers.get(IAP_JWT_HEADER, "").strip()
+        expected_audiences = get_expected_iap_audiences()
+        if not iap_jwt:
+            log_iap_rejection(path, "missing_iap_jwt_header")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing IAP authentication token."},
+            )
+        if not expected_audiences:
+            log_iap_rejection(path, "missing_iap_expected_audience")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "IAP audience is not configured."},
+            )
+        try:
+            verified = verify_iap_jwt(iap_jwt, expected_audiences)
+        except IAPAuthenticationError as exc:
+            log_iap_rejection(path, str(exc))
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid IAP authentication token."},
+            )
+        request.state.authenticated_user = verified["email"]
+        request.state.iap_authenticated = True
+        request.state.iap_claims = verified["claims"]
+
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def security_headers_middleware(request: Request, call_next: Any) -> Response:
     response: Response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -131,20 +182,51 @@ def readyz(response: Response) -> dict[str, Any]:
 
 
 @app.get("/api/config")
-def get_config() -> dict[str, Any]:
+def get_config(request: Request) -> dict[str, Any]:
+    include_infra = should_expose_infra_metadata(request)
     project_id = os.getenv("GCP_PROJECT_ID", "cymbal-health-prod")
+    ds_meta = get_datastore_metadata()
+    db_meta = get_iam_db_auth_metadata()
+
+    if not include_infra:
+        ds_meta = {
+            **ds_meta,
+            "projectId": REDACTED_VALUE,
+            "servingConfig": REDACTED_VALUE,
+            "sourceBucket": REDACTED_VALUE,
+        }
+        db_meta = {
+            **db_meta,
+            "instance_connection_name": REDACTED_VALUE,
+            "portal_db_principal": REDACTED_VALUE,
+        }
+
     return {
         "application": APP_NAME,
         "version": APP_VERSION,
         "asset_version": _ASSET_VER,
         "clinical_agent_enabled": True,
+        "iap_required": is_iap_jwt_required(),
+        "infra_metadata_redacted": not include_infra,
         "least_privilege": {
-            "portal_sa": f"cymbal-health-portal-sa@{project_id}.iam.gserviceaccount.com",
-            "agent_sa": f"cymbal-health-agent-sa@{project_id}.iam.gserviceaccount.com",
-            "mcp_sa": f"cymbal-health-mcp-sa@{project_id}.iam.gserviceaccount.com",
-            "supports_bucket": get_supports_bucket_name(),
-            "vertex_search_datastore": get_datastore_metadata(),
-            "db_auth": get_iam_db_auth_metadata(),
+            "portal_sa": (
+                f"cymbal-health-portal-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
+            "agent_sa": (
+                f"cymbal-health-agent-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
+            "mcp_sa": (
+                f"cymbal-health-mcp-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
+            "supports_bucket": get_supports_bucket_name() if include_infra else REDACTED_VALUE,
+            "vertex_search_datastore": ds_meta,
+            "db_auth": db_meta,
             "llm_auth": verify_zero_static_api_keys(),
         },
     }
@@ -211,15 +293,16 @@ def api_create_order(payload: CreateOrderPayload) -> dict[str, Any]:
 
 
 @app.get("/api/orders/{order_code}")
-def api_get_order_detail(order_code: str) -> dict[str, Any]:
+def api_get_order_detail(order_code: str, request: Request) -> dict[str, Any]:
     order = get_public_order(order_code)
     if not order:
         raise HTTPException(status_code=404, detail="Orden clinica no encontrada.")
+    include_infra = should_expose_infra_metadata(request)
     return {
         "item": order,
         "support_pdf_url": f"/api/orders/{order['order_code']}/support.pdf?v={_ASSET_VER}",
         "storage": {
-            "bucket": get_supports_bucket_name(),
+            "bucket": get_supports_bucket_name() if include_infra else REDACTED_VALUE,
             "object": order["support_pdf_object"],
         },
     }
@@ -242,10 +325,12 @@ def api_download_order_pdf(order_code: str) -> Response:
 
 
 @app.get("/api/security/telemetry")
-def api_security_telemetry() -> dict[str, Any]:
+def api_security_telemetry(request: Request) -> dict[str, Any]:
     return {
         "version": APP_VERSION,
-        "agent_card": get_agent_registry_card(),
+        "agent_card": get_agent_registry_card(
+            include_infra=should_expose_infra_metadata(request)
+        ),
         "events": get_recent_security_telemetry(),
     }
 

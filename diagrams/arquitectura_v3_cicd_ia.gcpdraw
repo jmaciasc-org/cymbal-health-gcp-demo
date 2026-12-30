@@ -5,16 +5,16 @@ meta {
 }
 
 elements {
-  group linktic_team {
-    name "Equipo Linktic"
+  group platform_team {
+    name "Equipo de Plataforma"
     background_color "#F8F9FA"
 
-    card users as admin_linktic {
+    card users as platform_admin {
       name "Usuarios Internos"
       display_name "Areas de Negocio"
     }
 
-    card users as dev_linktic {
+    card users as platform_dev {
       name "Developers"
       display_name "Ingenieria"
     }
@@ -202,10 +202,10 @@ elements {
 }
 
 paths {
-  # 1. Equipo Linktic, GitHub y Acceso Publico -> Google Cloud
-  admin_linktic -right-> gemini_ent
-  dev_linktic .right.> gemini_ent
-  dev_linktic -right-> agy_pc
+  # 1. Equipo de Plataforma, GitHub y Acceso Publico -> Google Cloud
+  platform_admin -right-> gemini_ent
+  platform_dev .right.> gemini_ent
+  platform_dev -right-> agy_pc
   github_repo <-right- agy_pc
   github_repo -right-> cloud_build
 
@@ -255,8 +255,8 @@ paths {
   google_secops <.down. gcp_api
 
   # 9. Orden vertical explicito por columna
-  admin_linktic (-down->) dev_linktic
-  dev_linktic (-down->) github_repo
+  platform_admin (-down->) platform_dev
+  platform_dev (-down->) github_repo
   github_repo (-down->) usuarios_v3
 
   gemini_ent (-down->) agy_pc

@@ -1,5 +1,7 @@
-# .codemender/config.yaml — Google CodeMender CLI Configuration (Cymbal Health)
+# .codemender/config.yaml -- Google CodeMender CLI Configuration (Cymbal Health)
 # Enforces CM_PLAIN=true / --plain for strict zero-emoji log compliance.
+# Project and region are resolved at runtime from GOOGLE_CLOUD_PROJECT / GCP_REGION
+# using Application Default Credentials (ADC) with zero hardcoded project identifiers.
 
 version: "1.0"
 team_id: "cymbal-health-secops"
@@ -10,13 +12,12 @@ environment:
 
 vertex_ai:
   endpoint: "https://aiplatform.googleapis.com"
-  project_id: "cymbal-health-prod"
-  project_number: "123456789012"
-  location: "us-central1"
+  project_id: "${GOOGLE_CLOUD_PROJECT}"
+  location: "${GCP_REGION:-us-central1}"
   auth_mode: "adc"
   models:
-    scanner: "gemini-3.8-flash-cyber"
-    verifier: "gemini-3.8-flash-cyber"
+    scanner: "gemini-3.5-flash"
+    verifier: "gemini-3.5-flash"
     patcher: "gemini-3.1-pro"
 
 scan:

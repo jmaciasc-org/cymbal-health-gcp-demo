@@ -32,6 +32,11 @@ from backend.db import (
     execute_readonly_agent_query,
     get_iam_db_auth_metadata,
 )
+from backend.iap_auth import (
+    REDACTED_VALUE,
+    is_iap_jwt_required,
+    should_expose_infra_metadata,
+)
 from backend.model_armor_dlp import (
     OFF_TOPIC_REFUSAL,
     inspect_and_sanitize_prompt,
@@ -177,17 +182,25 @@ def build_cymbal_adk_agent() -> Any:
 CYMBAL_ADK_AGENT = build_cymbal_adk_agent()
 
 
-def get_agent_registry_card() -> dict[str, Any]:
+def get_agent_registry_card(*, include_infra: bool = False) -> dict[str, Any]:
     project_id = os.getenv("GCP_PROJECT_ID", "cymbal-health-prod")
+    region = os.getenv("GCP_REGION", "us-central1")
     model_armor_template = (
         os.getenv("MODEL_ARMOR_TEMPLATE_ID")
-        or f"projects/{project_id}/locations/us-central1/templates/cymbal-health-model-armor"
+        or f"projects/{project_id}/locations/{region}/templates/cymbal-health-model-armor"
     )
     dlp_deidentify_template = (
         os.getenv("DLP_DEIDENTIFY_TEMPLATE_ID")
-        or f"projects/{project_id}/locations/us-central1/deidentifyTemplates/cymbal-health-dlp-deidentify"
+        or f"projects/{project_id}/locations/{region}/deidentifyTemplates/cymbal-health-dlp-deidentify"
     )
     ds_meta = get_datastore_metadata()
+    if not include_infra:
+        ds_meta = {
+            **ds_meta,
+            "projectId": REDACTED_VALUE,
+            "servingConfig": REDACTED_VALUE,
+            "sourceBucket": REDACTED_VALUE,
+        }
     return {
         "schemaVersion": "1.0",
         "agentId": "cymbal-clinical-agent",
@@ -196,17 +209,30 @@ def get_agent_registry_card() -> dict[str, Any]:
         "framework": "Google Agent Development Kit (google-adk 2.14.1 + google-genai 2.34.0)",
         "version": "3.0.0",
         "status": "GOVERNED_ACTIVE",
+        "infraMetadataRedacted": not include_infra,
         "hosting": {
             "platform": "Google Cloud Run (Tier 2 Internal)",
             "serviceName": "cymbal-health-clinical-agent-v3",
-            "serviceUrl": os.getenv(
-                "CLINICAL_AGENT_URL", "https://cymbal-health-clinical-agent.internal"
+            "serviceUrl": (
+                os.getenv("CLINICAL_AGENT_URL", "https://cymbal-health-clinical-agent.internal")
+                if include_infra
+                else REDACTED_VALUE
             ),
-            "region": "us-central1",
-            "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
+            "region": region,
+            "ingress": os.getenv(
+                "AGENT_INGRESS_MODE", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+            ),
             "invokerIamDisabled": False,
-            "authorizedInvoker": f"cymbal-health-portal-sa@{project_id}.iam.gserviceaccount.com",
-            "serviceAccount": f"cymbal-health-agent-sa@{project_id}.iam.gserviceaccount.com",
+            "authorizedInvoker": (
+                f"cymbal-health-portal-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
+            "serviceAccount": (
+                f"cymbal-health-agent-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
         },
         "authentication": {
             "llmAuth": "ADC_KEYLESS_GOOGLE_GENAI_VERTEX",
@@ -222,8 +248,10 @@ def get_agent_registry_card() -> dict[str, Any]:
         },
         "guardrails": {
             "defenseRings": 5,
-            "modelArmorTemplate": model_armor_template,
-            "dlpDeidentifyTemplate": dlp_deidentify_template,
+            "modelArmorTemplate": model_armor_template if include_infra else REDACTED_VALUE,
+            "dlpDeidentifyTemplate": (
+                dlp_deidentify_template if include_infra else REDACTED_VALUE
+            ),
             "indirectRagScanEnabled": True,
             "outputSanitizationEnabled": True,
             "targetInlineLatencyMs": 30,
@@ -231,7 +259,7 @@ def get_agent_registry_card() -> dict[str, Any]:
         "datastores": {
             "vertexAiSearch": ds_meta,
             "cloudSqlReadOnlyView": "clinical_orders_public_v",
-            "supportsBucket": get_supports_bucket_name(),
+            "supportsBucket": get_supports_bucket_name() if include_infra else REDACTED_VALUE,
         },
         "tools": [
             {
@@ -589,13 +617,13 @@ def invoke_tier2_clinical_agent_oidc(
 
 
 @router.get("/api/agent/card")
-def api_get_agent_card() -> dict[str, Any]:
-    return get_agent_registry_card()
+def api_get_agent_card(request: Request) -> dict[str, Any]:
+    return get_agent_registry_card(include_infra=should_expose_infra_metadata(request))
 
 
 @router.get("/.well-known/agent.json")
-def api_well_known_agent_card() -> dict[str, Any]:
-    return get_agent_registry_card()
+def api_well_known_agent_card(request: Request) -> dict[str, Any]:
+    return get_agent_registry_card(include_infra=should_expose_infra_metadata(request))
 
 
 @router.post("/api/agent/assist")
@@ -607,13 +635,25 @@ def api_clinical_agent_assist(payload: ClinicalAgentRequest, request: Request) -
         else (request.client.host if request.client else "10.28.0.10")
     )
     trace_header = request.headers.get("x-cloud-trace-context", "").split("/")[0].strip() or None
-    principal = (
-        payload.principal_email
-        or request.headers.get("x-goog-authenticated-user-email", "").replace(
-            "accounts.google.com:", ""
+    verified_iap_user = getattr(request.state, "authenticated_user", None)
+    if is_iap_jwt_required():
+        if not verified_iap_user:
+            raise HTTPException(
+                status_code=401,
+                detail="Verified IAP identity is required.",
+            )
+        principal = str(verified_iap_user)
+    else:
+        header_email = (
+            request.headers.get("x-goog-authenticated-user-email", "")
+            .removeprefix("accounts.google.com:")
+            .strip()
         )
-        or "medico.especialista@cymbal-health.co"
-    )
+        principal = (
+            str(verified_iap_user)
+            if verified_iap_user
+            else (header_email or payload.principal_email or "medico.especialista@cymbal-health.co")
+        )
 
     clinical_agent_url = os.getenv("CLINICAL_AGENT_URL", "").strip()
     live_tier2_oidc = os.getenv("ENABLE_LIVE_TIER2_OIDC", "false").lower() == "true"
