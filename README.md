@@ -56,11 +56,23 @@ Set `deploy_mode` in `terraform/terraform.tfvars`:
 | :--- | :--- | :--- |
 | `v3` *(default)* | `<prefix>-web-portal-v3`, `<prefix>-clinical-agent-v3` | Full portal plus ADK agent, Vertex AI Search RAG, Model Armor, and Cloud DLP. |
 | `v1` | `<prefix>-web-portal-v1` | Baseline clinical authorization portal without AI services or Discovery Engine. |
-| `side_by_side` | `<prefix>-web-portal-v1`, `<prefix>-web-portal-v3`, `<prefix>-clinical-agent-v3` | Separate NEGs and backend services behind a host-routed URL map (`v1` and base domain -> `-v1`, `v3` subdomain -> `-v3`) with a multi-SAN Managed SSL certificate. |
+| `side_by_side` | `<prefix>-web-portal-v1`, `<prefix>-web-portal-v3`, `<prefix>-clinical-agent-v3` | Separate NEGs and backend services behind a host-routed URL map (`v1` and base domain -> `-v1`, `v3` subdomain -> `-v3`) with a multi-SAN Managed SSL certificate. Run `scripts/bootstrap.sh --deploy-mode side_by_side` to build `v1` and `v3` in parallel from their respective Git branches without cross-contaminating code. |
 
 Set `enable_backlog_mcp = true` to also deploy `<prefix>-backlog-mcp` (and run `scripts/bootstrap.sh --include-mcp` before deploying).
 
 ## Pre-conditions
+
+### Prerequisites Matrix by Demo Act
+
+The core `v3` stack (portal, Cloud SQL, GCS PDFs, ADK agent, Vertex AI Search RAG, Model Armor, Cloud DLP, Cloud Armor, and IAP) runs without third-party credentials. Enable CI/CD triggers and optional demo acts only if you plan to walk through them.
+
+| Demo Scope | Requirement | Prerequisites | Configuration |
+| :--- | :--- | :--- | :--- |
+| Core GCP Stack (`v1`, `v3`, or `side_by_side`) | Mandatory | Billing-enabled GCP project, local CLI tools (`gcloud`, `terraform >= 1.6`, `python3 >= 3.12`, `curl`, `openssl`), operator IAM roles below, and one-time Google Auth Platform setup (for `external_alb_iap`). | `terraform/terraform.tfvars` (`project_id`, `deploy_mode`, `exposure_mode`, `iap_allowed_members`). |
+| GitHub Fork and Cloud Build 2nd-Gen CI/CD | Optional | Fork of this repository and a Cloud Build 2nd-gen GitHub host connection with the forked repository linked in your target region. | `enable_github_triggers = true`, `github_repo_uri`, `github_trigger_branch_regex`. |
+| Act 1 (Optional): Backlog MCP and Grounding Docs | Optional | Personal access token stored in Secret Manager (`<prefix>-github-pat`) and callers listed for Cloud Run invocation; reference specs live in `docs/drive-grounding/`. | `scripts/bootstrap.sh --include-mcp`, `enable_backlog_mcp = true`, `mcp_authorized_invokers`. |
+| Act 2 (Optional): Shift-Left PR Security Gates | Optional | Wiz service account credentials in `<prefix>-wiz-client-id` and `<prefix>-wiz-client-secret` for Wiz scans; verified CodeMender `cm` archive uploaded to `<prefix>-tools` for SARIF scans. | Cloud Build substitutions `_ENABLE_WIZ` and `_ENABLE_CODEMENDER` (`auto`, `true`, `false`), plus `enable_codemender_tools_repo = true` for CodeMender. |
+| Act 3 (Optional): Runtime AI Security and CDR Subscribers | Optional | Core `v3` already deploys Model Armor, Cloud DLP, structured Cloud Logging, and the audit sink to `<prefix>-wiz-audit-topic` / `<prefix>-wiz-audit-sub`. Add an external Wiz CDR or Google SecOps subscriber only if you want live downstream ingestion. | Optionally set `manage_project_audit_configs = true` on dedicated projects to enable project-wide Data Access audit logs for AI and data APIs. |
 
 ### Local Tooling
 
@@ -102,18 +114,9 @@ The deploying principal needs Project Owner or these non-primitive roles during 
 
 ### OAuth, IAP, and Domains
 
-- **Same-organization access:** Leave `iap_oauth2_client_id` and `iap_oauth2_client_secret` empty to use Google-managed OAuth on the backend service, and populate `iap_allowed_members` with organization accounts (for example `["user:operator@example.com"]`).
-- **Cross-organization access:** Create an External OAuth 2.0 Web Client in Google Auth Platform with redirect URI `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect` and pass `iap_oauth2_client_id` and `iap_oauth2_client_secret`.
-- **Domains:** Setting `custom_domain` (and optionally `cloud_dns_managed_zone` to automate A records) avoids public CA rate limits and wildcard domain restrictions associated with the default `nip.io` fallback.
-
-### Optional Integrations
-
-The full `v3` stack (portal, Cloud SQL, GCS PDFs, ADK agent, Vertex AI Search RAG, Model Armor, Cloud Armor, IAP) runs without third-party credentials. Enable optional integrations separately:
-
-- **GitHub 2nd-Gen Cloud Build triggers:** Link a repository in Cloud Build (2nd gen) and set `enable_github_triggers = true`, `github_repo_uri`, and `github_trigger_branch_regex`.
-- **Wiz security gate (`cloudbuild.yaml`):** Populate secret versions in `<prefix>-wiz-client-id` and `<prefix>-wiz-client-secret` and control behavior with `_ENABLE_WIZ` (`auto`, `true`, `false`).
-- **CodeMender CLI gate (`cloudbuild.yaml`):** Set `enable_codemender_tools_repo = true`, upload the verified `cm` archive to `<prefix>-tools`, and set `_ENABLE_CODEMENDER` (`auto`, `true`, `false`).
-- **Backlog MCP (`mcp_backlog_server/`):** Set `enable_backlog_mcp = true`, populate `<prefix>-github-pat`, and add callers to `mcp_authorized_invokers`.
+- Same-organization access: leave `iap_oauth2_client_id` and `iap_oauth2_client_secret` empty to use Google-managed OAuth on the backend service, and populate `iap_allowed_members` with organization accounts (for example `["user:operator@example.com"]`).
+- Cross-organization access: create an External OAuth 2.0 Web Client in Google Auth Platform with redirect URI `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect` and pass `iap_oauth2_client_id` and `iap_oauth2_client_secret`.
+- Domains: setting `custom_domain` (and optionally `cloud_dns_managed_zone` to automate A records) avoids public CA rate limits and wildcard domain restrictions associated with the default `nip.io` fallback.
 
 ## Quickstart
 
@@ -139,6 +142,19 @@ Enable bootstrap APIs, create the remote Terraform state bucket, CI/CD service a
 ```bash
 scripts/bootstrap.sh --project "${GCP_PROJECT_ID}" --region "${GCP_REGION}"
 ```
+
+For `deploy_mode = "side_by_side"`, run `scripts/bootstrap.sh --project "${GCP_PROJECT_ID}" --region "${GCP_REGION}" --deploy-mode side_by_side` (add `--include-mcp` if enabling `mcp_backlog_server`). That command exports `v1` and `v3` via `git archive` into isolated temporary directories and submits two Cloud Build jobs in parallel so `v1` and `v3` images build from their own Git branches without cross-contaminating code. Single-mode runs (`--deploy-mode v1` or `v3`) build from your working tree when your checked-out branch matches, and automatically export the target branch via `git archive` when it does not.
+
+### One-Time Console Prerequisite: Google Auth Platform (Branding / Audience)
+
+Required once per GCP project before Step 3 when `exposure_mode = "external_alb_iap"` (default). Skip this step if you use `internal_alb`, `proxy_only`, or `external_alb_public_demo`.
+
+Google Cloud retired the legacy programmatic OAuth brand creation API, so Terraform cannot initialize the project's OAuth consent screen. If you run `scripts/deploy.sh` first, enabling IAP on the External ALB backend service fails until Branding and Audience are initialized in Google Cloud Console:
+
+1. Open Google Cloud Console, select `${GCP_PROJECT_ID}`, and navigate to Google Auth Platform -> Overview (or Branding and Audience).
+2. Click Get started, enter an application name and user support email, and set Audience to Internal (for same-organization Google-managed OAuth) or External (for cross-organization access with a custom OAuth 2.0 Web Client).
+3. Enter a developer contact email, accept the Google API Services User Data Policy notice, and save.
+4. Only if using External Audience: open Clients, create a Web application OAuth 2.0 client with authorized redirect URI `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect`, and set `iap_oauth2_client_id` and `iap_oauth2_client_secret` in `terraform/terraform.tfvars`.
 
 ### 3. Configure and Deploy
 
