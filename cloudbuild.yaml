@@ -1,13 +1,20 @@
 # ==============================================================================
-# Cymbal Health v1 — Parallel Shift-Left Security Gate & Cloud Run v1 Deploy
-# Dedicated CI/CD Identity: cymbal-health-cicd-sa@$PROJECT_ID.iam.gserviceaccount.com
+# Cymbal Health v1 -- Parallel Shift-Left Security Gate & Cloud Run v1 Deploy
+# Dedicated CI/CD Identity: ${_RESOURCE_PREFIX}-cicd-sa@$PROJECT_ID.iam.gserviceaccount.com
+# Optional vendor/preview gates:
+#   _ENABLE_WIZ:        auto | true | false  (default: auto)
+#   _ENABLE_CODEMENDER: auto | true | false  (default: auto)
 # ==============================================================================
 
 substitutions:
   _REGION: "us-central1"
+  _RESOURCE_PREFIX: "cymbal-health"
   _AR_REPO: "cymbal-health-repo"
   _PORTAL_SERVICE: "cymbal-health-web-portal-v1"
   _DEPLOY_ON_GREEN: "false"
+  _ENABLE_WIZ: "auto"
+  _ENABLE_CODEMENDER: "auto"
+  _CM_TOOLS_REPO: "cymbal-health-tools"
   _CM_VERSION: "0.21.0"
   _CM_MODEL: "gemini-3.5-flash"
   _CM_SHA256: "a14640643fa8f3678a7c918b27f998bfdabe8b72ad9d1b9723a3a55fd64f90df"
@@ -33,25 +40,35 @@ steps:
           exit 1
         fi
         pip install --quiet --no-cache-dir -r requirements.txt pytest httpx
-        echo "[GATE-A] Running Cymbal Health v1 functional & security test suite..."
+        echo "[GATE-A] Running Cymbal Health v1 functional, IAP auth, hygiene, and security test suite..."
         pytest tests/ -q
 
   - id: "build-and-push-image"
     name: "gcr.io/cloud-builders/docker"
     waitFor: ["-"]
+    entrypoint: "bash"
     args:
-      - "build"
-      - "--tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$COMMIT_SHA"
-      - "--tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:v1"
-      - "."
+      - "-c"
+      - |
+        set -euo pipefail
+        TAG="$COMMIT_SHA"
+        if [[ -z "$$TAG" ]]; then
+          TAG="$BUILD_ID"
+        fi
+        docker build \
+          --tag="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$$TAG" \
+          --tag="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:v1" \
+          .
 
   - id: "push-artifact-registry"
     name: "gcr.io/cloud-builders/docker"
     waitFor: ["build-and-push-image"]
+    entrypoint: "bash"
     args:
-      - "push"
-      - "--all-tags"
-      - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}"
+      - "-c"
+      - |
+        set -euo pipefail
+        docker push --all-tags "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}"
 
   - id: "wizcli-v1-dir-scan"
     name: "gcr.io/cloud-builders/gcloud"
@@ -61,32 +78,58 @@ steps:
       - "-c"
       - |
         set -euo pipefail
-        curl -fsSL https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64 -o /usr/local/bin/wizcli
-        chmod +x /usr/local/bin/wizcli
-        NO_COLOR=1 /usr/local/bin/wizcli version | sed 's/\x1b\[[0-9;]*m//g'
-        WIZ_CLIENT_ID="$$(gcloud secrets versions access latest --secret=cymbal-health-wiz-client-id --project="$PROJECT_ID" 2>/dev/null || true)"
-        WIZ_CLIENT_SECRET="$$(gcloud secrets versions access latest --secret=cymbal-health-wiz-client-secret --project="$PROJECT_ID" 2>/dev/null || true)"
+        GATE_DIR="/workspace/.security-gates"
+        mkdir -p "$$GATE_DIR"
+        MODE="$$(printf '%s' "${_ENABLE_WIZ}" | tr '[:upper:]' '[:lower:]')"
+
+        if [[ "$$MODE" == "false" ]]; then
+          echo "[SKIP] Wiz Code Security Gate disabled (_ENABLE_WIZ=false)."
+          echo "disabled by _ENABLE_WIZ=false" > "$$GATE_DIR/wiz.skipped"
+          exit 0
+        fi
+
+        if [[ "$$MODE" != "auto" && "$$MODE" != "true" ]]; then
+          echo "[BLOCK] Invalid _ENABLE_WIZ=$${MODE}. Allowed values: auto | true | false."
+          echo "Invalid _ENABLE_WIZ value: $$MODE" > "$$GATE_DIR/wiz.blocked"
+          exit 0
+        fi
+
+        WIZ_CLIENT_ID="$$(gcloud secrets versions access latest --secret="${_RESOURCE_PREFIX}-wiz-client-id" --project="$PROJECT_ID" 2>/dev/null || true)"
+        WIZ_CLIENT_SECRET="$$(gcloud secrets versions access latest --secret="${_RESOURCE_PREFIX}-wiz-client-secret" --project="$PROJECT_ID" 2>/dev/null || true)"
+
         if [[ -n "$$WIZ_CLIENT_ID" && -n "$$WIZ_CLIENT_SECRET" ]]; then
+          TAG="$COMMIT_SHA"
+          if [[ -z "$$TAG" ]]; then
+            TAG="$BUILD_ID"
+          fi
+          curl -fsSL https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64 -o /usr/local/bin/wizcli
+          chmod +x /usr/local/bin/wizcli
+          NO_COLOR=1 /usr/local/bin/wizcli version | sed 's/\x1b\[[0-9;]*m//g'
           echo "[GATE-WIZ] Running live WizCLI v1 unified directory scan (Secrets, CVEs, IaC, SAST)..."
           /usr/local/bin/wizcli scan dir . \
             --no-color \
             --no-style \
             --client-id="$$WIZ_CLIENT_ID" \
             --client-secret="$$WIZ_CLIENT_SECRET" \
-            --name="cymbal-health-v1-$COMMIT_SHA" \
-            --json-output-file="/workspace/wiz-dir-scan.json" || echo "[GATE-WIZ] wizcli exited with a non-zero status; the verdict is taken from the JSON report."
+            --name="${_RESOURCE_PREFIX}-v1-$$TAG" \
+            --json-output-file="/workspace/wiz-dir-scan.json" || echo "[GATE-WIZ] wizcli exited non-zero; verdict is evaluated from JSON report."
           export WIZ_LIVE_SCAN=1
+        elif [[ "$$MODE" == "true" ]]; then
+          echo "[BLOCK] Wiz credentials missing in Secret Manager while _ENABLE_WIZ=true (failing closed)."
+          echo "Wiz credentials missing in Secret Manager while _ENABLE_WIZ=true (failing closed)" > "$$GATE_DIR/wiz.blocked"
+          exit 0
         else
-          echo "[GATE-WIZ] Wiz secret versions not yet loaded in Secret Manager; running policy gate..."
+          echo "[GATE-WIZ] Wiz Secret Manager credentials not configured (_ENABLE_WIZ=auto); running local static security policy checks..."
+          export WIZ_LIVE_SCAN=0
         fi
+
         python3 - << 'PYEOF'
-        import json, pathlib, re, sys
+        import json, os, pathlib, re, sys
 
         reasons = []
-        import os
         wiz_json = pathlib.Path("/workspace/wiz-dir-scan.json")
         if os.environ.get("WIZ_LIVE_SCAN") == "1" and not wiz_json.exists():
-            reasons.append("Wiz scan did not produce a report (failing closed)")
+            reasons.append("Wiz live scan did not produce a JSON report (failing closed)")
         if wiz_json.exists():
             raw = wiz_json.read_text(encoding="utf-8", errors="replace")
             try:
@@ -106,8 +149,9 @@ steps:
                             crit_high += 1
                 if crit_high > 0:
                     reasons.append(f"Wiz SCA Scanner detected {crit_high} CRITICAL/HIGH package CVE(s)")
-            except Exception:
-                pass
+            except Exception as exc:
+                if os.environ.get("WIZ_LIVE_SCAN") == "1":
+                    reasons.append(f"Wiz JSON report unreadable ({exc}) (failing closed)")
 
         req_txt = pathlib.Path("requirements.txt").read_text(encoding="utf-8") if pathlib.Path("requirements.txt").exists() else ""
         if re.search(r"(urllib3==1\.26\.\d+|jinja2==3\.1\.[012]|cryptography==41\.0\.\d+|pyyaml==5\.[0-3]\.\d+|requests==2\.(?:19|2[0-5])\.\d+)", req_txt, re.I):
@@ -132,16 +176,20 @@ steps:
         if reasons:
             for r in reasons:
                 print(f"[BLOCKED] {r}")
-            (gate_dir / "wiz.blocked").write_text("\n".join(reasons) + "\n")
+            (gate_dir / "wiz.blocked").write_text("\n".join(reasons) + "\n", encoding="utf-8")
             print("[GATE-WIZ] Verdict recorded: BLOCK (final decision in step security-verdict).")
             sys.exit(0)
-        (gate_dir / "wiz.passed").write_text("ok\n")
-        print("[PASS] Wiz Code Security Gate: 0 exposed secrets, 0 CRITICAL/HIGH CVEs.")
+
+        mode_label = "live WizCLI + local policy" if os.environ.get("WIZ_LIVE_SCAN") == "1" else "local static policy"
+        (gate_dir / "wiz.passed").write_text(f"ok ({mode_label})\n", encoding="utf-8")
+        print(f"[PASS] Wiz Code Security Gate ({mode_label}): 0 exposed secrets, 0 CRITICAL/HIGH CVEs.")
         PYEOF
 
   - id: "codemender-sarif-gate"
-    # Real CodeMender scan of the application code. Fails CLOSED: if the CLI cannot be
-    # installed, authenticated or the report cannot be parsed, the build fails.
+    # Optional CodeMender CLI gate.
+    #   _ENABLE_CODEMENDER=auto:  runs if AR repo + cm package exist; otherwise skips cleanly.
+    #   _ENABLE_CODEMENDER=true:  fails CLOSED if download, auth, or JSON parsing fails.
+    #   _ENABLE_CODEMENDER=false: skips cleanly.
     name: "gcr.io/cloud-builders/gcloud"
     waitFor: ["-"]
     entrypoint: "bash"
@@ -152,31 +200,83 @@ steps:
       - "-c"
       - |
         set -euo pipefail
-        echo "[GATE-CM] Installing CodeMender CLI ${_CM_VERSION} from private Artifact Registry (cymbal-health-tools)..."
+        GATE_DIR="/workspace/.security-gates"
+        mkdir -p "$$GATE_DIR"
+        MODE="$$(printf '%s' "${_ENABLE_CODEMENDER}" | tr '[:upper:]' '[:lower:]')"
+
+        if [[ "$$MODE" == "false" ]]; then
+          echo "[SKIP] CodeMender Gate disabled (_ENABLE_CODEMENDER=false)."
+          echo "disabled by _ENABLE_CODEMENDER=false" > "$$GATE_DIR/codemender.skipped"
+          exit 0
+        fi
+
+        if [[ "$$MODE" != "auto" && "$$MODE" != "true" ]]; then
+          echo "[BLOCK] Invalid _ENABLE_CODEMENDER=$${MODE}. Allowed values: auto | true | false."
+          echo "Invalid _ENABLE_CODEMENDER value: $$MODE" > "$$GATE_DIR/codemender.blocked"
+          exit 0
+        fi
+
+        REPO_OK=0
+        PKG_OK=0
+        if gcloud artifacts repositories describe "${_CM_TOOLS_REPO}" \
+            --project="$PROJECT_ID" --location="${_REGION}" >/dev/null 2>&1; then
+          REPO_OK=1
+          if gcloud artifacts versions describe "${_CM_VERSION}" \
+              --package=codemender-cli --repository="${_CM_TOOLS_REPO}" \
+              --location="${_REGION}" --project="$PROJECT_ID" >/dev/null 2>&1; then
+            PKG_OK=1
+          fi
+        fi
+
+        if [[ "$$REPO_OK" -ne 1 || "$$PKG_OK" -ne 1 ]]; then
+          if [[ "$$MODE" == "auto" ]]; then
+            echo "[SKIP] CodeMender tools repo (${_CM_TOOLS_REPO}) or codemender-cli:${_CM_VERSION} not found in $PROJECT_ID (${_REGION}); skipping cleanly (_ENABLE_CODEMENDER=auto)."
+            echo "AR repo ${_CM_TOOLS_REPO} or codemender-cli:${_CM_VERSION} not provisioned (_ENABLE_CODEMENDER=auto)" > "$$GATE_DIR/codemender.skipped"
+            exit 0
+          fi
+          echo "[BLOCK] CodeMender tools repo (${_CM_TOOLS_REPO}) or codemender-cli:${_CM_VERSION} missing while _ENABLE_CODEMENDER=true (failing closed)."
+          echo "CodeMender package codemender-cli:${_CM_VERSION} missing in ${_CM_TOOLS_REPO} while _ENABLE_CODEMENDER=true" > "$$GATE_DIR/codemender.blocked"
+          exit 0
+        fi
+
+        echo "[GATE-CM] Installing CodeMender CLI ${_CM_VERSION} from Artifact Registry (${_CM_TOOLS_REPO})..."
         mkdir -p /tmp/cmdl
-        gcloud artifacts generic download --project="$PROJECT_ID" --location="${_REGION}" \
-          --repository=cymbal-health-tools --package=codemender-cli --version="${_CM_VERSION}" \
-          --destination=/tmp/cmdl --quiet
+        if ! gcloud artifacts generic download --project="$PROJECT_ID" --location="${_REGION}" \
+            --repository="${_CM_TOOLS_REPO}" --package=codemender-cli --version="${_CM_VERSION}" \
+            --destination=/tmp/cmdl --quiet; then
+          echo "Failed to download codemender-cli:${_CM_VERSION} from ${_CM_TOOLS_REPO} (failing closed)" > "$$GATE_DIR/codemender.blocked"
+          exit 0
+        fi
         install -m 0755 /tmp/cmdl/cm /usr/local/bin/cm
-        echo "${_CM_SHA256}  /usr/local/bin/cm" | sha256sum -c -
+        if ! echo "${_CM_SHA256}  /usr/local/bin/cm" | sha256sum -c -; then
+          echo "CodeMender CLI SHA-256 verification failed (failing closed)" > "$$GATE_DIR/codemender.blocked"
+          exit 0
+        fi
         cm init -y >/dev/null
         cm health
         echo "[GATE-CM] Scanning backend/ with CodeMender (model ${_CM_MODEL})..."
         cm find backend --quick --model "${_CM_MODEL}" --format json \
           --output /tmp/codemender-report.json -y || true
         gcloud storage cp /tmp/codemender-report.json \
-          "gs://cymbal-health-cb-logs-$PROJECT_NUMBER/codemender/$BUILD_ID.json" --quiet || true
+          "gs://${_RESOURCE_PREFIX}-cb-logs-$PROJECT_NUMBER/codemender/$BUILD_ID.json" --quiet || true
+
         python3 - << 'PY'
-        import datetime, json, sys
+        import datetime, json, pathlib, sys
+
+        gate_dir = pathlib.Path("/workspace/.security-gates")
+        gate_dir.mkdir(exist_ok=True)
         try:
-            findings = json.load(open("/tmp/codemender-report.json"))
+            findings = json.load(open("/tmp/codemender-report.json", encoding="utf-8"))
             if isinstance(findings, dict):
                 findings = findings.get("findings", [])
         except Exception as exc:
-            print(f"[FAIL] CodeMender Gate: report missing or unreadable ({exc}). Failing closed.")
-            sys.exit(1)
+            msg = f"CodeMender report missing or unreadable ({exc}). Failing closed."
+            print(f"[BLOCK] {msg}")
+            (gate_dir / "codemender.blocked").write_text(msg + "\n", encoding="utf-8")
+            sys.exit(0)
+
         try:
-            risks = json.load(open(".codemender/accepted-risks.json")).get("accepted_risks", [])
+            risks = json.load(open(".codemender/accepted-risks.json", encoding="utf-8")).get("accepted_risks", [])
         except FileNotFoundError:
             risks = []
         today = datetime.date.today().isoformat()
@@ -205,25 +305,27 @@ steps:
             if sev in ("CRITICAL", "HIGH"):
                 rid = accepted_by(f)
                 (accepted if rid else blocking).append((rid, f))
+
         print("[GATE-CM] Findings by severity: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
         for rid, f in accepted:
             print(f"  [ACCEPTED {rid}] {f.get('severity')}: {f.get('title')}")
         for _, f in blocking:
             print(f"  [BLOCKING] {f.get('severity')}: {f.get('title')} ({str(f.get('file_path', '')).replace('/workspace/', '')}:{f.get('start_line')})")
-        import pathlib
-        gate_dir = pathlib.Path("/workspace/.security-gates")
-        gate_dir.mkdir(exist_ok=True)
+
         if blocking:
             print(f"[BLOCK] CodeMender Gate: {len(blocking)} new CRITICAL/HIGH finding(s). Pull request cannot be merged.")
-            (gate_dir / "codemender.blocked").write_text("\n".join(f"{f.get('severity')}: {f.get('title')}" for _, f in blocking) + "\n")
+            (gate_dir / "codemender.blocked").write_text(
+                "\n".join(f"{f.get('severity')}: {f.get('title')}" for _, f in blocking) + "\n",
+                encoding="utf-8",
+            )
             sys.exit(0)
-        (gate_dir / "codemender.passed").write_text("ok\n")
+        (gate_dir / "codemender.passed").write_text("ok\n", encoding="utf-8")
         print(f"[PASS] CodeMender Gate: 0 new CRITICAL/HIGH findings ({len(accepted)} covered by accepted risks).")
         PY
 
   - id: "security-verdict"
     # Waits for every code gate so all findings are reported in the same run, then decides.
-    # Fails closed: a gate that did not record PASS counts as BLOCK.
+    # Fails closed: a gate that recorded neither PASS nor SKIP counts as BLOCK.
     name: "gcr.io/cloud-builders/gcloud"
     waitFor: ["wizcli-v1-dir-scan", "codemender-sarif-gate"]
     entrypoint: "bash"
@@ -236,7 +338,9 @@ steps:
         echo "================ SECURITY VERDICT ================"
         for g in wiz codemender; do
           if [[ -f "$$D/$$g.passed" ]]; then
-            echo "[PASS]  $$g"
+            echo "[PASS]  $$g ($$(tr -d '\n' < "$$D/$$g.passed"))"
+          elif [[ -f "$$D/$$g.skipped" ]]; then
+            echo "[SKIP]  $$g ($$(tr -d '\n' < "$$D/$$g.skipped"))"
           else
             FAILED=1
             echo "[BLOCK] $$g"
@@ -245,10 +349,10 @@ steps:
         done
         echo "=================================================="
         if [[ "$$FAILED" -ne 0 ]]; then
-          echo "[ABORTED] Pull request blocked. Pipeline stopped before Cloud Run deployment."
+          echo "[ABORTED] Security gate blocked build. Pipeline stopped before Cloud Run deployment."
           exit 1
         fi
-        echo "[PASS] All code security gates passed."
+        echo "[PASS] All enabled code security gates passed."
 
   - id: "wizcli-v1-container-scan"
     name: "gcr.io/cloud-builders/gcloud"
@@ -258,12 +362,21 @@ steps:
       - "-c"
       - |
         set -euo pipefail
-        curl -fsSL https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64 -o /usr/local/bin/wizcli
-        chmod +x /usr/local/bin/wizcli
-        IMAGE_URI="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$COMMIT_SHA"
-        WIZ_CLIENT_ID="$$(gcloud secrets versions access latest --secret=cymbal-health-wiz-client-id --project="$PROJECT_ID" 2>/dev/null || true)"
-        WIZ_CLIENT_SECRET="$$(gcloud secrets versions access latest --secret=cymbal-health-wiz-client-secret --project="$PROJECT_ID" 2>/dev/null || true)"
+        MODE="$$(printf '%s' "${_ENABLE_WIZ}" | tr '[:upper:]' '[:lower:]')"
+        TAG="$COMMIT_SHA"
+        if [[ -z "$$TAG" ]]; then
+          TAG="$BUILD_ID"
+        fi
+        IMAGE_URI="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$$TAG"
+        if [[ "$$MODE" == "false" ]]; then
+          echo "[SKIP] Container image Wiz scan disabled (_ENABLE_WIZ=false); Artifact Registry CVE scanning remains active for $$IMAGE_URI."
+          exit 0
+        fi
+        WIZ_CLIENT_ID="$$(gcloud secrets versions access latest --secret="${_RESOURCE_PREFIX}-wiz-client-id" --project="$PROJECT_ID" 2>/dev/null || true)"
+        WIZ_CLIENT_SECRET="$$(gcloud secrets versions access latest --secret="${_RESOURCE_PREFIX}-wiz-client-secret" --project="$PROJECT_ID" 2>/dev/null || true)"
         if [[ -n "$$WIZ_CLIENT_ID" && -n "$$WIZ_CLIENT_SECRET" ]]; then
+          curl -fsSL https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64 -o /usr/local/bin/wizcli
+          chmod +x /usr/local/bin/wizcli
           echo "[GATE-IMAGE] Scanning built container image with WizCLI v1..."
           /usr/local/bin/wizcli scan container-image "$$IMAGE_URI" \
             --dockerfile="Dockerfile" \
@@ -271,12 +384,18 @@ steps:
             --no-style \
             --client-id="$$WIZ_CLIENT_ID" \
             --client-secret="$$WIZ_CLIENT_SECRET" \
-            --name="cymbal-health-v1-image-$COMMIT_SHA"
+            --name="${_RESOURCE_PREFIX}-v1-image-$$TAG"
+        elif [[ "$$MODE" == "true" ]]; then
+          echo "[BLOCK] Wiz credentials missing in Secret Manager for container scan while _ENABLE_WIZ=true."
+          exit 1
         else
-          echo "[GATE-IMAGE] Artifact Registry Automated CVE scan active for $$IMAGE_URI."
+          echo "[GATE-IMAGE] Wiz credentials not configured (_ENABLE_WIZ=auto); Artifact Registry Automated CVE scan active for $$IMAGE_URI."
         fi
 
   - id: "deploy-zero-downtime-cloud-run"
+    # Uses `gcloud run services update --image=...` so Terraform-managed settings
+    # (Direct VPC egress, Cloud SQL env vars, IAP JWT env vars, ingress,
+    # invoker IAM enforcement, and scaling caps) are never clobbered.
     name: "gcr.io/cloud-builders/gcloud"
     waitFor: ["wizcli-v1-container-scan"]
     entrypoint: "bash"
@@ -288,24 +407,21 @@ steps:
           echo "[INFO] PR checks PASSED. Skipping production deployment (_DEPLOY_ON_GREEN=${_DEPLOY_ON_GREEN})."
           exit 0
         fi
-        IMAGE_URI="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$COMMIT_SHA"
-        echo "[DEPLOY] Rolling out zero-downtime revision to ${_PORTAL_SERVICE}..."
-        gcloud run deploy "${_PORTAL_SERVICE}" \
+        TAG="$COMMIT_SHA"
+        if [[ -z "$$TAG" ]]; then
+          TAG="$BUILD_ID"
+        fi
+        PORTAL_URI="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$$TAG"
+        echo "[DEPLOY] Updating image on Tier 1 (${_PORTAL_SERVICE}) without modifying Terraform network/IAM/IAP/env settings..."
+        gcloud run services update "${_PORTAL_SERVICE}" \
           --project="$PROJECT_ID" \
           --region="${_REGION}" \
-          --image="$$IMAGE_URI" \
-          --service-account="cymbal-health-portal-sa@$PROJECT_ID.iam.gserviceaccount.com" \
-          --ingress="internal-and-cloud-load-balancing" \
-          --no-invoker-iam-check \
+          --image="$$PORTAL_URI" \
           --quiet
         gcloud run services update-traffic "${_PORTAL_SERVICE}" \
           --project="$PROJECT_ID" \
           --region="${_REGION}" \
           --to-latest \
           --quiet
-
-images:
-  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:$COMMIT_SHA"
-  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/${_PORTAL_SERVICE}:v1"
 
 timeout: "1200s"

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -15,9 +16,21 @@ from backend import APP_NAME, APP_SERVICE_PORTAL, APP_VERSION
 from backend.db import (
     check_database_connection,
     create_clinical_order,
+    get_iam_db_auth_metadata,
     get_public_order,
     list_public_orders,
     search_orders,
+)
+from backend.iap_auth import (
+    IAP_EXEMPT_PATHS,
+    IAP_JWT_HEADER,
+    IAPAuthenticationError,
+    REDACTED_VALUE,
+    get_expected_iap_audiences,
+    is_iap_jwt_required,
+    log_iap_rejection,
+    should_expose_infra_metadata,
+    verify_iap_jwt,
 )
 from backend.seed_data import DEFAULT_PREFILLED_ORDER
 from backend.storage_client import (
@@ -76,6 +89,46 @@ app = FastAPI(
 
 
 @app.middleware("http")
+async def iap_auth_middleware(request: Request, call_next: Any) -> Response:
+    request.state.authenticated_user = None
+    request.state.iap_authenticated = False
+    request.state.iap_claims = None
+
+    path = request.url.path
+    if path in IAP_EXEMPT_PATHS:
+        return await call_next(request)
+
+    if is_iap_jwt_required():
+        iap_jwt = request.headers.get(IAP_JWT_HEADER, "").strip()
+        expected_audiences = get_expected_iap_audiences()
+        if not iap_jwt:
+            log_iap_rejection(path, "missing_iap_jwt_header")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing IAP authentication token."},
+            )
+        if not expected_audiences:
+            log_iap_rejection(path, "missing_iap_expected_audience")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "IAP audience is not configured."},
+            )
+        try:
+            verified = verify_iap_jwt(iap_jwt, expected_audiences)
+        except IAPAuthenticationError as exc:
+            log_iap_rejection(path, str(exc))
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid IAP authentication token."},
+            )
+        request.state.authenticated_user = verified["email"]
+        request.state.iap_authenticated = True
+        request.state.iap_claims = verified["claims"]
+
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def security_headers_middleware(request: Request, call_next: Any) -> Response:
     response: Response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -103,6 +156,7 @@ def healthz() -> dict[str, Any]:
         "service": APP_SERVICE_PORTAL,
         "version": APP_VERSION,
         "asset_version": _ASSET_VER,
+        "auth_mode": "adc_iam_keyless",
     }
 
 
@@ -116,6 +170,39 @@ def readyz(response: Response) -> dict[str, Any]:
     response.headers.update(NO_CACHE_HEADERS)
     # Public response is intentionally minimal; instance, principal and errors go to Cloud Logging only.
     return {"status": "ready" if connected else "not_ready", "database": {"engine": database["engine"], "connected": connected}}
+
+
+@app.get("/api/config")
+def get_config(request: Request) -> dict[str, Any]:
+    include_infra = should_expose_infra_metadata(request)
+    project_id = os.getenv("GCP_PROJECT_ID", "cymbal-health-prod")
+    db_meta = get_iam_db_auth_metadata()
+
+    if not include_infra:
+        db_meta = {
+            **db_meta,
+            "instance_connection_name": REDACTED_VALUE,
+            "portal_db_principal": REDACTED_VALUE,
+        }
+
+    return {
+        "application": APP_NAME,
+        "service": APP_SERVICE_PORTAL,
+        "version": APP_VERSION,
+        "asset_version": _ASSET_VER,
+        "clinical_agent_enabled": False,
+        "iap_required": is_iap_jwt_required(),
+        "infra_metadata_redacted": not include_infra,
+        "least_privilege": {
+            "portal_sa": (
+                f"cymbal-health-portal-sa@{project_id}.iam.gserviceaccount.com"
+                if include_infra
+                else REDACTED_VALUE
+            ),
+            "supports_bucket": get_supports_bucket_name() if include_infra else REDACTED_VALUE,
+            "db_auth": db_meta,
+        },
+    }
 
 
 @app.get("/api/orders/defaults")
@@ -179,15 +266,16 @@ def api_create_order(payload: CreateOrderPayload) -> dict[str, Any]:
 
 
 @app.get("/api/orders/{order_code}")
-def api_get_order_detail(order_code: str) -> dict[str, Any]:
+def api_get_order_detail(order_code: str, request: Request) -> dict[str, Any]:
     order = get_public_order(order_code)
     if not order:
         raise HTTPException(status_code=404, detail="Orden clinica no encontrada.")
+    include_infra = should_expose_infra_metadata(request)
     return {
         "item": order,
         "support_pdf_url": f"/api/orders/{order['order_code']}/support.pdf?v={_ASSET_VER}",
         "storage": {
-            "bucket": get_supports_bucket_name(),
+            "bucket": get_supports_bucket_name() if include_infra else REDACTED_VALUE,
             "object": order["support_pdf_object"],
         },
     }

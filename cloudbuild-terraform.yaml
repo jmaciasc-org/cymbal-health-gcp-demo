@@ -1,16 +1,19 @@
 # ==============================================================================
-# Cymbal Health — Remote Terraform Execution Pipeline in Google Cloud Build
-# Executes hashicorp/terraform:1.9.8 inside GCP using custom least-privilege SA
-# cymbal-health-cicd-sa and isolated remote state bucket in Cloud Storage.
+# Cymbal Health -- Remote Terraform Execution Pipeline in Google Cloud Build
+# Executes hashicorp/terraform:1.9.8 inside GCP using a dedicated least-privilege
+# CI/CD service account (<resource_prefix>-cicd-sa) and isolated GCS state bucket.
 # ==============================================================================
 
 substitutions:
   _TF_ACTION: "plan"
-  _TF_STATE_BUCKET: "cymbal-health-tfstate-123456789012"
+  _TF_STATE_BUCKET: ""
   _TF_STATE_PREFIX: "terraform/state/cymbal-health"
-  _PROJECT_NUMBER: "123456789012"
-  _REGION: "us-central1"
-  _SQL_DELETION_PROTECTION: "true"
+  _RESOURCE_PREFIX: ""
+  _REGION: ""
+  _EXPOSURE_MODE: ""
+  _DEPLOY_MODE: ""
+  _TF_VARS_FILE: ""
+  _SQL_DELETION_PROTECTION: ""
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -24,43 +27,115 @@ steps:
       - "-c"
       - |
         set -eu
-        echo "[TF] Initializing remote GCS backend gs://${_TF_STATE_BUCKET}/${_TF_STATE_PREFIX}..."
+
+        VARS_FILE_PATH=""
+        if [ -n "${_TF_VARS_FILE}" ]; then
+          if [ -f "${_TF_VARS_FILE}" ]; then
+            VARS_FILE_PATH="${_TF_VARS_FILE}"
+          elif [ -f "../${_TF_VARS_FILE}" ]; then
+            VARS_FILE_PATH="../${_TF_VARS_FILE}"
+          else
+            echo "[ERROR] _TF_VARS_FILE=${_TF_VARS_FILE} not found in workspace."
+            exit 1
+          fi
+        fi
+
+        parse_tfvar() {
+          _key="$$1"
+          _file="$$2"
+          if [ -z "$$_file" ] || [ ! -f "$$_file" ]; then
+            return 0
+          fi
+          sed -nE "s/^[[:space:]]*$${_key}[[:space:]]*=[[:space:]]*\"([^\"]+)\".*/\1/p" "$$_file" | head -n 1
+        }
+
+        EFFECTIVE_PREFIX="${_RESOURCE_PREFIX}"
+        if [ -z "$$EFFECTIVE_PREFIX" ]; then
+          EFFECTIVE_PREFIX="$$(parse_tfvar resource_prefix "$$VARS_FILE_PATH")"
+        fi
+        if [ -z "$$EFFECTIVE_PREFIX" ]; then
+          EFFECTIVE_PREFIX="cymbal-health"
+        fi
+
+        EFFECTIVE_REGION="${_REGION}"
+        if [ -z "$$EFFECTIVE_REGION" ]; then
+          EFFECTIVE_REGION="$$(parse_tfvar region "$$VARS_FILE_PATH")"
+        fi
+        if [ -z "$$EFFECTIVE_REGION" ]; then
+          EFFECTIVE_REGION="us-central1"
+        fi
+
+        STATE_BUCKET="${_TF_STATE_BUCKET}"
+        if [ -z "$$STATE_BUCKET" ]; then
+          STATE_BUCKET="$${EFFECTIVE_PREFIX}-tfstate-$PROJECT_NUMBER"
+        fi
+
+        echo "[TF] Initializing remote GCS backend gs://$$STATE_BUCKET/${_TF_STATE_PREFIX}..."
         terraform init \
           -input=false \
-          -backend-config="bucket=${_TF_STATE_BUCKET}" \
+          -backend-config="bucket=$$STATE_BUCKET" \
           -backend-config="prefix=${_TF_STATE_PREFIX}"
         terraform fmt -check
         terraform validate
 
-        COMMON_VARS="-var=project_id=$PROJECT_ID -var=project_number=${_PROJECT_NUMBER} -var=region=${_REGION} -var=sql_deletion_protection=${_SQL_DELETION_PROTECTION}"
+        set -- "-var=project_id=$PROJECT_ID"
+        if [ -n "$$VARS_FILE_PATH" ]; then
+          set -- "$$@" "-var-file=$$VARS_FILE_PATH"
+        fi
+        # Only pass explicit -var overrides when substitutions are non-empty so
+        # values declared in _TF_VARS_FILE are never silently clobbered.
+        if [ -n "${_REGION}" ]; then
+          set -- "$$@" "-var=region=${_REGION}"
+        fi
+        if [ -n "${_RESOURCE_PREFIX}" ]; then
+          set -- "$$@" "-var=resource_prefix=${_RESOURCE_PREFIX}"
+        fi
+        if [ -n "${_EXPOSURE_MODE}" ]; then
+          set -- "$$@" "-var=exposure_mode=${_EXPOSURE_MODE}"
+        fi
+        if [ -n "${_DEPLOY_MODE}" ]; then
+          set -- "$$@" "-var=deploy_mode=${_DEPLOY_MODE}"
+        fi
+        if [ -n "${_SQL_DELETION_PROTECTION}" ]; then
+          set -- "$$@" "-var=sql_deletion_protection=${_SQL_DELETION_PROTECTION}"
+        fi
 
         if [ "${_TF_ACTION}" = "apply" ] || [ "${_TF_ACTION}" = "plan" ]; then
           if ! terraform state show google_service_account.cicd_sa >/dev/null 2>&1; then
-            terraform import $$COMMON_VARS google_service_account.cicd_sa \
-              "projects/$PROJECT_ID/serviceAccounts/cymbal-health-cicd-sa@$PROJECT_ID.iam.gserviceaccount.com" || true
+            terraform import "$$@" google_service_account.cicd_sa \
+              "projects/$PROJECT_ID/serviceAccounts/$${EFFECTIVE_PREFIX}-cicd-sa@$PROJECT_ID.iam.gserviceaccount.com" || true
           fi
           if ! terraform state show google_artifact_registry_repository.repo >/dev/null 2>&1; then
-            terraform import $$COMMON_VARS google_artifact_registry_repository.repo \
-              "projects/$PROJECT_ID/locations/${_REGION}/repositories/cymbal-health-repo" || true
+            terraform import "$$@" google_artifact_registry_repository.repo \
+              "projects/$PROJECT_ID/locations/$$EFFECTIVE_REGION/repositories/$${EFFECTIVE_PREFIX}-repo" || true
           fi
         fi
 
         case "${_TF_ACTION}" in
           plan)
-            terraform plan -input=false $$COMMON_VARS -out=tfplan.binary
+            terraform plan -input=false "$$@" -out=tfplan.binary
             ;;
           apply)
-            terraform plan -input=false $$COMMON_VARS -out=tfplan.binary
+            terraform plan -input=false "$$@" -out=tfplan.binary
             terraform apply -input=false -auto-approve tfplan.binary
             terraform output -json > /workspace/terraform_outputs.json
             ;;
           destroy)
             terraform state rm google_service_account.cicd_sa || true
-            terraform apply -input=false -auto-approve $$COMMON_VARS \
+            terraform apply -input=false -auto-approve "$$@" \
               -var=sql_deletion_protection=false \
-              -target=google_sql_database_instance.pg_main || true
-            terraform destroy -input=false -auto-approve $$COMMON_VARS \
-              -var=sql_deletion_protection=false
+              -var=allow_demo_destroy=true \
+              -target=google_sql_database_instance.pg_main \
+              -target=google_storage_bucket.soportes || true
+            if [ -n "$$(terraform state list google_storage_bucket.protocols 2>/dev/null || true)" ]; then
+              terraform apply -input=false -auto-approve "$$@" \
+                -var=sql_deletion_protection=false \
+                -var=allow_demo_destroy=true \
+                -target=google_storage_bucket.protocols || true
+            fi
+            terraform destroy -input=false -auto-approve "$$@" \
+              -var=sql_deletion_protection=false \
+              -var=allow_demo_destroy=true
             ;;
           *)
             echo "[ERROR] Unsupported _TF_ACTION=${_TF_ACTION}. Allowed: plan | apply | destroy"
